@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS tracked_requests (
     source              TEXT NOT NULL DEFAULT 'bot'
 );
 
+CREATE TABLE IF NOT EXISTS tracked_request_recipients (
+    request_id  INTEGER NOT NULL,
+    discord_id  TEXT NOT NULL,
+    PRIMARY KEY (request_id, discord_id)
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key    TEXT PRIMARY KEY,
     value  TEXT
@@ -412,12 +418,22 @@ class LinkStore:
         return AccountLink(discord_id, seerr_user_id, plex_username, email, linked_at)
 
     async def get_by_seerr_user(self, seerr_user_id: int) -> AccountLink | None:
-        """Reverse lookup: find the Discord link for a Seerr user id."""
+        """Reverse lookup: find the primary Discord link for a Seerr user id."""
         row = await self._backend.fetchone(
-            "SELECT * FROM account_links WHERE seerr_user_id = ? LIMIT 1",
+            "SELECT * FROM account_links WHERE seerr_user_id = ? "
+            "ORDER BY linked_at ASC LIMIT 1",
             (seerr_user_id,),
         )
         return _row_to_link(row) if row else None
+
+    async def list_by_seerr_user(self, seerr_user_id: int) -> list[AccountLink]:
+        """All Discord links for one Seerr user (a user can have several)."""
+        rows = await self._backend.fetchall(
+            "SELECT * FROM account_links WHERE seerr_user_id = ? "
+            "ORDER BY linked_at ASC",
+            (seerr_user_id,),
+        )
+        return [_row_to_link(row) for row in rows]
 
     async def remove(self, discord_id: str) -> None:
         await self._backend.execute(
@@ -445,11 +461,14 @@ class LinkStore:
         source: str = "bot",
         notified_available: bool = False,
         notified_declined: bool = False,
+        discord_ids: Sequence[str] | None = None,
     ) -> None:
         """Track a request for availability DMs.
 
         The notified flags let the external-request backfill adopt requests
         that are already in a terminal state without triggering a DM for them.
+        ``discord_ids`` lets an adopted Seerr request fan out DMs to every
+        Discord account linked to the requesting Seerr user.
         """
         now = datetime.now(timezone.utc).isoformat()
         await self._backend.execute(
@@ -466,6 +485,37 @@ class LinkStore:
             (request_id, discord_id, media_type, tmdb_id, title, seasons,
              1 if notified_available else 0, 1 if notified_declined else 0,
              now, now, source),
+        )
+        if discord_ids is not None:
+            await self._backend.execute(
+                "DELETE FROM tracked_request_recipients WHERE request_id = ?",
+                (request_id,),
+            )
+        recipients = [
+            str(recipient)
+            for recipient in (discord_ids if discord_ids is not None else (discord_id,))
+            if str(recipient)
+        ]
+        for recipient in dict.fromkeys(recipients):
+            await self._backend.execute(
+                "INSERT INTO tracked_request_recipients (request_id, discord_id) "
+                "VALUES (?, ?) ON CONFLICT(request_id, discord_id) DO NOTHING",
+                (request_id, recipient),
+            )
+        await self._backend.commit()
+
+    async def list_tracked_request_recipients(self, request_id: int) -> list[str]:
+        rows = await self._backend.fetchall(
+            "SELECT discord_id FROM tracked_request_recipients "
+            "WHERE request_id = ? ORDER BY discord_id",
+            (request_id,),
+        )
+        return [row["discord_id"] for row in rows]
+
+    async def remove_tracked_request_recipients(self, request_id: int) -> None:
+        await self._backend.execute(
+            "DELETE FROM tracked_request_recipients WHERE request_id = ?",
+            (request_id,),
         )
         await self._backend.commit()
 
@@ -536,6 +586,10 @@ class LinkStore:
     async def remove_tracked(self, request_id: int) -> None:
         await self._backend.execute(
             "DELETE FROM tracked_requests WHERE request_id = ?", (request_id,)
+        )
+        await self._backend.execute(
+            "DELETE FROM tracked_request_recipients WHERE request_id = ?",
+            (request_id,),
         )
         await self._backend.commit()
 

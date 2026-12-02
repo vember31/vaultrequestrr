@@ -43,6 +43,10 @@ async def test_get_by_seerr_user_reverse_lookup(store):
     assert link is not None and link.discord_id == "123"
     assert await store.get_by_seerr_user(999) is None
 
+    await store.save("456", 7, "neo2", "neo2@example.com")
+    links = await store.list_by_seerr_user(7)
+    assert [link.discord_id for link in links] == ["123", "456"]
+
 
 @pytest.mark.asyncio
 async def test_save_upserts(store):
@@ -73,6 +77,27 @@ async def test_app_setting_get_set_upsert(store):
 
 
 # -- tracked requests ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tracked_request_recipients(store):
+    await store.add_tracked_request(1, "42", "movie", 603, "The Matrix", None)
+    assert await store.list_tracked_request_recipients(1) == ["42"]
+
+    await store.add_tracked_request(
+        2,
+        "42",
+        "movie",
+        603,
+        "The Matrix",
+        None,
+        source="seerr",
+        discord_ids=["42", "43", "44"],
+    )
+    assert await store.list_tracked_request_recipients(2) == ["42", "43", "44"]
+
+    await store.remove_tracked(2)
+    assert await store.list_tracked_request_recipients(2) == []
 
 
 @pytest.mark.asyncio

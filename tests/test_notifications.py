@@ -502,6 +502,40 @@ async def test_webhook_adopts_external_request_and_dms(store):
 
 
 @pytest.mark.asyncio
+async def test_webhook_adopts_external_request_and_dms_all_linked_ids(store):
+    await store.save("42", 7, "alice", "alice@example.com")
+    await store.save("43", 7, "alice2", "alice2@example.com")
+    info = RequestInfo(
+        id=556, request_status=2, media_status=STATUS_AVAILABLE,
+        media_type="movie", tmdb_id=603, requested_by_id=7,
+    )
+    bot = FakeBot(store, FakeSeerr(info=info))
+    svc = NotificationService(bot)
+
+    await svc.check_request(556)
+
+    assert {uid for uid, _ in bot.sent} == {42, 43}
+    assert await store.list_tracked_request_recipients(556) == ["42", "43"]
+
+
+@pytest.mark.asyncio
+async def test_bot_submitted_request_only_dms_original_requester(store):
+    await store.save("42", 7, "alice", "alice@example.com")
+    await store.save("43", 7, "alice2", "alice2@example.com")
+    await _track(store, request_id=557)
+    info = RequestInfo(
+        id=557, request_status=2, media_status=STATUS_AVAILABLE,
+        media_type="movie", tmdb_id=603, requested_by_id=7,
+    )
+    bot = FakeBot(store, FakeSeerr(info=info))
+    svc = NotificationService(bot)
+
+    await svc.check_request(557)
+
+    assert [uid for uid, _ in bot.sent] == [42]
+
+
+@pytest.mark.asyncio
 async def test_webhook_adoption_skips_unlinked_requester(store):
     info = RequestInfo(
         id=556, request_status=2, media_status=STATUS_AVAILABLE,
