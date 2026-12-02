@@ -7,12 +7,14 @@ from vaultrequestrr.seerr import (
     ISSUE_OPEN,
     ISSUE_RESOLVED,
     ISSUE_VIDEO,
+    REQUEST_APPROVED,
     REQUEST_DECLINED,
     REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PARTIALLY_AVAILABLE,
     STATUS_PROCESSING,
     IssueInfo,
+    MediaRequestRef,
     PendingRequest,
     QuotaStatus,
     RequestInfo,
@@ -51,7 +53,11 @@ class FakeSeerr:
         self.exc = exc
         self.issues = issues or []
         self.listed = listed or []  # PendingRequest rows for list_requests
+        self.media_requests = []  # MediaRequestRef rows for get_media_requests
         self.status_updates = []
+
+    async def get_media_requests(self, media_type, tmdb_id):
+        return self.media_requests
 
     async def get_request(self, request_id):
         if self.exc:
@@ -478,6 +484,61 @@ def _listed_request(
         request_status=request_status,
         media_status=media_status,
     )
+
+
+@pytest.mark.asyncio
+async def test_subscribe_creates_tracking_and_notifies_when_available(store):
+    await store.save("42", 7, "alice", "alice@example.com")
+    ref = MediaRequestRef(id=600, status=REQUEST_APPROVED, requested_by_id=99)
+    seerr = FakeSeerr()
+    seerr.media_requests = [ref]
+    bot = FakeBot(store, seerr)
+    svc = NotificationService(bot)
+
+    outcome = await svc.subscribe("42", "movie", 603, "The Matrix", None)
+    assert outcome.subscribed == 1
+    tracked = await store.get_tracked(600)
+    assert tracked is not None and tracked.source == "seerr"
+    assert await store.list_request_subscribers(600) == ["42"]
+
+    seerr.info = RequestInfo(
+        id=600, request_status=REQUEST_APPROVED, media_status=STATUS_AVAILABLE,
+        media_type="movie", tmdb_id=603, requested_by_id=99,
+    )
+    await svc.check_request(600)
+    assert [uid for uid, _ in bot.sent] == [42]
+
+
+@pytest.mark.asyncio
+async def test_subscribe_adds_second_recipient_to_existing_tracked_request(store):
+    await store.save("41", 8, "owner", "owner@example.com")
+    await store.save("42", 7, "alice", "alice@example.com")
+    await store.add_tracked_request(601, "41", "movie", 603, "The Matrix", None)
+    seerr = FakeSeerr()
+    seerr.media_requests = [MediaRequestRef(id=601, status=REQUEST_APPROVED, requested_by_id=8)]
+    bot = FakeBot(store, seerr)
+    svc = NotificationService(bot)
+
+    outcome = await svc.subscribe("42", "movie", 603, "The Matrix", None)
+    assert outcome.subscribed == 1
+    seerr.info = RequestInfo(
+        id=601, request_status=REQUEST_APPROVED, media_status=STATUS_AVAILABLE,
+        media_type="movie", tmdb_id=603, requested_by_id=8,
+    )
+    await svc.check_request(601)
+    assert {uid for uid, _ in bot.sent} == {41, 42}
+
+
+@pytest.mark.asyncio
+async def test_subscribe_reports_no_active_request(store):
+    seerr = FakeSeerr()
+    seerr.media_requests = []
+    bot = FakeBot(store, seerr)
+    svc = NotificationService(bot)
+
+    outcome = await svc.subscribe("42", "movie", 603, "The Matrix", None)
+    assert outcome.subscribed == 0
+    assert not outcome.already_available and not outcome.declined
 
 
 @pytest.mark.asyncio

@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS tracked_request_recipients (
     PRIMARY KEY (request_id, discord_id)
 );
 
+CREATE TABLE IF NOT EXISTS request_subscribers (
+    request_id  INTEGER NOT NULL,
+    discord_id  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (request_id, discord_id)
+);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key    TEXT PRIMARY KEY,
     value  TEXT
@@ -519,6 +526,36 @@ class LinkStore:
         )
         await self._backend.commit()
 
+    async def add_request_subscriber(
+        self, request_id: int, discord_id: str
+    ) -> bool:
+        """Subscribe a Discord user to updates for an existing request."""
+        inserted = await self._backend.execute(
+            "INSERT INTO request_subscribers (request_id, discord_id, created_at) "
+            "VALUES (?, ?, ?) ON CONFLICT(request_id, discord_id) DO NOTHING",
+            (request_id, discord_id, datetime.now(timezone.utc).isoformat()),
+        )
+        await self._backend.commit()
+        return inserted > 0
+
+    async def list_request_subscribers(self, request_id: int) -> list[str]:
+        rows = await self._backend.fetchall(
+            "SELECT discord_id FROM request_subscribers WHERE request_id = ? "
+            "ORDER BY created_at ASC",
+            (request_id,),
+        )
+        return [row["discord_id"] for row in rows]
+
+    async def remove_request_subscriber(
+        self, request_id: int, discord_id: str
+    ) -> None:
+        await self._backend.execute(
+            "DELETE FROM request_subscribers "
+            "WHERE request_id = ? AND discord_id = ?",
+            (request_id, discord_id),
+        )
+        await self._backend.commit()
+
     async def pending_tracked(self) -> list[TrackedRequest]:
         rows = await self._backend.fetchall(
             """
@@ -545,11 +582,13 @@ class LinkStore:
     async def list_tracked_for(
         self, discord_id: str, limit: int = 25
     ) -> list[TrackedRequest]:
-        """A user's own recent requests (newest first) for the /myrequests command."""
+        """A user's own recent requests and subscriptions (newest first)."""
         rows = await self._backend.fetchall(
-            "SELECT * FROM tracked_requests WHERE discord_id = ? "
-            "ORDER BY created_at DESC, request_id DESC LIMIT ?",
-            (discord_id, limit),
+            "SELECT DISTINCT tr.* FROM tracked_requests tr "
+            "LEFT JOIN request_subscribers rs ON rs.request_id = tr.request_id "
+            "WHERE tr.discord_id = ? OR rs.discord_id = ? "
+            "ORDER BY tr.created_at DESC, tr.request_id DESC LIMIT ?",
+            (discord_id, discord_id, limit),
         )
         return [_row_to_tracked(row) for row in rows]
 
@@ -590,6 +629,9 @@ class LinkStore:
         await self._backend.execute(
             "DELETE FROM tracked_request_recipients WHERE request_id = ?",
             (request_id,),
+        )
+        await self._backend.execute(
+            "DELETE FROM request_subscribers WHERE request_id = ?", (request_id,)
         )
         await self._backend.commit()
 

@@ -31,6 +31,10 @@ class RuntimeSettings:
     # Make the slash-command search/picker/confirmation public instead of
     # ephemeral (persisted). This is the literal "requests are public" flow.
     public_request_flow: bool = True
+    # Discord presence (persisted). Empty text clears the custom activity.
+    bot_status_text: str = ""
+    bot_status_type: str = "watching"
+    bot_status_url: str = ""
 
     @classmethod
     def from_config(cls, config: Config) -> "RuntimeSettings":
@@ -57,4 +61,7 @@ class RuntimeSettings:
                 if config.public_request_flow is not None
                 else True
             ),
+            bot_status_text=config.bot_status_text or "",
+            bot_status_type=config.bot_status_type or "watching",
+            bot_status_url=config.bot_status_url or "",
         )

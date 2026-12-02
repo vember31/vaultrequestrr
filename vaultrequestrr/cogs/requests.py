@@ -394,6 +394,80 @@ class RequestCog(commands.Cog):
         # Replace the picker message in place with the confirmation.
         await interaction.edit_original_response(content=None, embeds=embeds, view=None)
 
+    async def handle_notify(
+        self,
+        interaction: discord.Interaction,
+        media_type: str,
+        result: SearchResult,
+        seasons: list[int] | str | None,
+    ) -> None:
+        """Subscribe the user to an existing request's availability/decline DMs."""
+        discord_id = str(interaction.user.id)
+        if self.bot.runtime.require_linking and await self.bot.linker.get_link(
+            discord_id
+        ) is None:
+            await interaction.response.send_message(
+                "Link your Plex/Seerr account first by making a request.",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        try:
+            outcome = await self.bot.notifications.subscribe(
+                discord_id,
+                media_type,
+                result.tmdb_id,
+                result.title,
+                seasons,
+            )
+        except SeerrError as exc:
+            await interaction.edit_original_response(
+                content=f"⚠️ Couldn't set up notifications: {exc}",
+                embed=None,
+                view=None,
+            )
+            return
+
+        title = result.title + (f" ({result.year})" if result.year else "")
+        if isinstance(seasons, list) and seasons:
+            title += f" — season(s) {', '.join(str(s) for s in seasons)}"
+        elif seasons == "all":
+            title += " — all seasons"
+
+        if outcome.subscribed:
+            embed = discord.Embed(
+                title="🔔 Notifications enabled",
+                description=f"You'll be DM'd when **{title}** is available.",
+                color=discord.Color.green(),
+            )
+        elif outcome.already_available:
+            embed = discord.Embed(
+                title="✅ Already available",
+                description=f"**{title}** is already available.",
+                color=discord.Color.green(),
+            )
+        elif outcome.declined:
+            embed = discord.Embed(
+                title="❌ Request declined",
+                description=(
+                    f"The existing request for **{title}** was declined. "
+                    "You can request it again with `/movie` or `/tv`."
+                ),
+                color=discord.Color.red(),
+            )
+        else:
+            embed = discord.Embed(
+                title="No active request found",
+                description=(
+                    f"I couldn't find an active Seerr request for **{title}**. "
+                    "Try requesting it again."
+                ),
+                color=discord.Color.orange(),
+            )
+        embed.set_footer(text="VaultRequestrr")
+        await interaction.edit_original_response(content=None, embed=embed, view=None)
+
     async def _apply_pending_routing(
         self,
         request_id: int,
@@ -695,10 +769,20 @@ class SeasonSelectView(discord.ui.View):
             self.request.disabled = not (self._selected_numbers() - settled)
             self.request.label = "Request"
 
+        selected = self._selected_numbers()
+        self.notify.disabled = not (selected & self._requested)
+        self.notify.label = "Notify me"
+
     @discord.ui.button(label="Request", style=discord.ButtonStyle.success, row=1)
     async def request(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         await self._cog.handle_request(
             interaction, "tv", self._result, self.selected, anime=self._anime
+        )
+
+    @discord.ui.button(label="Notify me", style=discord.ButtonStyle.secondary, row=1)
+    async def notify(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        await self._cog.handle_notify(
+            interaction, "tv", self._result, self.selected
         )
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, row=1)
@@ -778,18 +862,30 @@ class ConfirmView(discord.ui.View):
         self._seasons = seasons
         self._anime = anime
 
-        # Nothing to request if it's already fully available or pending — grey out the button.
+        # Nothing to request if it's already fully available or pending — grey out
+        # the request button, but offer notifications for an existing request.
         if result.available:
             self.request.disabled = True
             self.request.label = "Already available"
+            self.notify.disabled = True
+            self.notify.label = "Already available"
         elif result.requested:
             self.request.disabled = True
             self.request.label = "Already requested"
+            self.notify.disabled = False
+        else:
+            self.notify.disabled = True
 
     @discord.ui.button(label="Request", style=discord.ButtonStyle.success)
     async def request(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         await self._cog.handle_request(
             interaction, self._media_type, self._result, self._seasons, anime=self._anime
+        )
+
+    @discord.ui.button(label="Notify me", style=discord.ButtonStyle.secondary)
+    async def notify(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        await self._cog.handle_notify(
+            interaction, self._media_type, self._result, self._seasons
         )
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)

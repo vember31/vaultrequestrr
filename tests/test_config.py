@@ -84,6 +84,8 @@ def test_web_only_settings_have_env_fallbacks(monkeypatch):
     monkeypatch.setenv("DISPLAY_TIMEZONE", "Europe/London")
     monkeypatch.setenv("ENABLE_ANIME_COMMAND", "false")
     monkeypatch.setenv("INVITE_ADMINS_ONLY", "false")
+    monkeypatch.setenv("BOT_STATUS_TEXT", "Request movies")
+    monkeypatch.setenv("BOT_STATUS_TYPE", "playing")
     monkeypatch.setenv("PLEX_TOKEN", "plex-token")
     monkeypatch.setenv("PLEX_MACHINE_ID", "machine")
     monkeypatch.setenv("PLEX_INVITES_ENABLED", "true")
@@ -105,6 +107,8 @@ def test_web_only_settings_have_env_fallbacks(monkeypatch):
     assert cfg.display_timezone == "Europe/London"
     assert cfg.enable_anime_command is False
     assert cfg.invite_admins_only is False
+    assert cfg.bot_status_text == "Request movies"
+    assert cfg.bot_status_type == "playing"
     assert cfg.plex_token == "plex-token"
     assert cfg.plex_machine_id == "machine"
     assert cfg.plex_invites_enabled is True

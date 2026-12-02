@@ -128,6 +128,9 @@ class FakeBot:
             plex_invites_enabled=None,
             plex_invite_limit=None,
             plex_shared_libraries=None,
+            bot_status_text=None,
+            bot_status_type=None,
+            bot_status_url=None,
             anime_sonarr_server_id=None,
             anime_sonarr_profile_id=None,
             anime_sonarr_root_folder=None,
@@ -147,6 +150,9 @@ class FakeBot:
             track_external_requests=True,
             public_requests=True,
             public_request_flow=True,
+            bot_status_text="",
+            bot_status_type="watching",
+            bot_status_url="",
         )
         self.applied = None
         self.plex = None
@@ -234,6 +240,13 @@ class FakeBot:
     async def apply_plex_connection(self, token, machine_id):
         self.plex_applied = (token, machine_id)
         self.plex = FakePlex()
+
+    async def apply_bot_status(self):
+        self.status_applied = (
+            self.runtime.bot_status_text,
+            self.runtime.bot_status_type,
+            self.runtime.bot_status_url,
+        )
 
     def is_ready(self):
         return True
@@ -1184,6 +1197,30 @@ async def test_web_auth_disabled_skips_login(client):
     dash.bot.config.web_auth_disabled = True
     resp = await cli.get("/", allow_redirects=False)
     assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_bot_status_settings_save_and_apply(client):
+    cli, store, dash = client
+    await cli.post("/login", data={"password": "secret"})
+
+    resp = await cli.post(
+        "/settings/status",
+        data={
+            "bot_status_text": "Request movies with /movie",
+            "bot_status_type": "playing",
+            "bot_status_url": "",
+        },
+        allow_redirects=False,
+    )
+    assert resp.status == 302
+    assert dash.bot.runtime.bot_status_text == "Request movies with /movie"
+    assert await store.get_setting("bot_status_text") == "Request movies with /movie"
+    assert dash.bot.status_applied == ("Request movies with /movie", "playing", "")
+
+    body = await (await cli.get("/settings")).text()
+    assert "Bot status" in body
+    assert "Request movies with /movie" in body
 
 
 @pytest.mark.asyncio
