@@ -453,9 +453,7 @@ async def test_404_stops_tracking(store):
 
     assert bot.sent == []
     # request removed entirely
-    async with store._conn.execute("SELECT COUNT(*) AS c FROM tracked_requests") as cur:
-        row = await cur.fetchone()
-    assert row["c"] == 0
+    assert await store.recent_tracked() == []
 
 
 # -- external (web-UI) request adoption ------------------------------------

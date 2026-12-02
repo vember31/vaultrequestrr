@@ -282,8 +282,23 @@ class SeerrClient:
     async def _get(self, path: str, **kwargs: Any) -> Any:
         return await self._request("GET", path, **kwargs)
 
-    async def _post(self, path: str, json: Any) -> Any:
-        return await self._request("POST", path, json=json)
+    async def _post(
+        self,
+        path: str,
+        json: Any,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        return await self._request("POST", path, json=json, headers=headers)
+
+    async def _put(
+        self,
+        path: str,
+        json: Any,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        return await self._request("PUT", path, json=json, headers=headers)
 
     # -- connectivity ------------------------------------------------------
 
@@ -559,8 +574,14 @@ class SeerrClient:
         root_folder: str | None = None,
         language_profile_id: int | None = None,
         tags: list[int] | None = None,
+        impersonate: bool = True,
     ) -> dict[str, Any]:
         """Create a request, attributed to `user_id` so their quota applies.
+
+        Seerr's global API key normally authenticates as user 1 (the owner) and
+        *auto-approves admin requests*. Passing `X-API-User` makes the request
+        run as the linked user instead, so their Auto-Approve permission (or
+        lack of it) is what decides whether the request goes pending.
 
         The optional `server_id` / `profile_id` / `root_folder` / `language_profile_id`
         / `tags` overrides pin the request to a specific configured Radarr/Sonarr
@@ -573,8 +594,15 @@ class SeerrClient:
             "mediaId": tmdb_id,
             "is4k": is_4k,
         }
+        headers: dict[str, str] | None = None
         if user_id is not None:
-            body["userId"] = user_id
+            if impersonate:
+                # Seerr evaluates permissions (including auto-approve) against
+                # the header user. Do not also send userId: a non-admin caller
+                # is not allowed to set another user in the body.
+                headers = {"X-API-User": str(user_id)}
+            else:
+                body["userId"] = user_id
         if media_type == "tv":
             body["seasons"] = list(seasons) if isinstance(seasons, Iterable) and not isinstance(seasons, str) else (seasons or "all")
         if server_id is not None:
@@ -588,7 +616,42 @@ class SeerrClient:
         if tags is not None:
             body["tags"] = tags
 
-        return await self._post("request", body)
+        return await self._post("request", body, headers=headers)
+
+    async def update_request(
+        self,
+        request_id: int,
+        *,
+        seasons: Sequence[int] | None = None,
+        is_4k: bool | None = None,
+        server_id: int | None = None,
+        profile_id: int | None = None,
+        root_folder: str | None = None,
+        language_profile_id: int | None = None,
+        tags: list[int] | None = None,
+    ) -> dict[str, Any] | None:
+        """Edit a pending request (admin action).
+
+        Used after an impersonated anime request to apply server/profile/root
+        overrides that Seerr ignores for users without REQUEST_ADVANCED. Seerr
+        only permits this while the request is still pending.
+        """
+        body: dict[str, Any] = {}
+        if seasons is not None:
+            body["seasons"] = list(seasons)
+        if is_4k is not None:
+            body["is4k"] = is_4k
+        if server_id is not None:
+            body["serverId"] = server_id
+        if profile_id is not None:
+            body["profileId"] = profile_id
+        if root_folder is not None:
+            body["rootFolder"] = root_folder
+        if language_profile_id is not None:
+            body["languageProfileId"] = language_profile_id
+        if tags is not None:
+            body["tags"] = tags
+        return await self._put(f"request/{request_id}", body)
 
     async def get_request(self, request_id: int) -> RequestInfo:
         data = await self._get(f"request/{request_id}")

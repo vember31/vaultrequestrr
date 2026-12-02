@@ -215,7 +215,10 @@ class RequestCog(commands.Cog):
             )
             return
 
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        # PUBLIC_REQUEST_FLOW makes the search results and picker visible in the
+        # channel. The request confirmation then edits this same public message.
+        ephemeral = not getattr(self.bot.runtime, "public_request_flow", False)
+        await interaction.response.defer(ephemeral=ephemeral, thinking=True)
         try:
             if anime:
                 # Anime can be a series or a film — search both and route per pick.
@@ -225,7 +228,7 @@ class RequestCog(commands.Cog):
             else:
                 results = await self.bot.seerr.search(title, media_type)
         except SeerrError as exc:
-            await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
+            await interaction.followup.send(f"⚠️ {exc}", ephemeral=ephemeral)
             return
 
         if not results:
@@ -235,7 +238,7 @@ class RequestCog(commands.Cog):
                 noun = "movies" if media_type == "movie" else "TV shows"
             await interaction.followup.send(
                 f"No {noun} found for **{title}**.",
-                ephemeral=True,
+                ephemeral=ephemeral,
             )
             return
 
@@ -244,7 +247,7 @@ class RequestCog(commands.Cog):
         await interaction.followup.send(
             f"Found {len(results)} result(s) for **{title}**, pick one{suffix}:",
             view=view,
-            ephemeral=True,
+            ephemeral=ephemeral,
         )
 
     # -- request submission ------------------------------------------------
@@ -357,6 +360,20 @@ class RequestCog(commands.Cog):
                 requester_label=interaction.user.display_name,
                 seasons=_seasons_to_str(seasons),
             )
+            # Seerr ignores advanced routing overrides for non-advanced users.
+            # Apply them with the admin key while the request is still pending.
+            if override:
+                await self._apply_pending_routing(
+                    int(request_id), media_type, result, seasons, override, created
+                )
+
+        await self._announce_request(
+            interaction,
+            result,
+            seasons,
+            pending=pending,
+            routed_anime=routed_anime,
+        )
 
         embeds = _success_embeds(result, seasons)
         body = embeds[-1]  # the details embed sits below the poster banner
@@ -376,6 +393,145 @@ class RequestCog(commands.Cog):
 
         # Replace the picker message in place with the confirmation.
         await interaction.edit_original_response(content=None, embeds=embeds, view=None)
+
+    async def _apply_pending_routing(
+        self,
+        request_id: int,
+        media_type: str,
+        result: SearchResult,
+        seasons: list[int] | str | None,
+        override: dict[str, object],
+        created: dict | None,
+    ) -> None:
+        """Apply anime routing to a pending request via the admin key.
+
+        When the bot impersonates a user who lacks REQUEST_ADVANCED, Seerr
+        ignores server/profile/root overrides at create time. The same request
+        can still be edited by an admin while it is pending, which is exactly
+        the window the approval workflow gives us.
+        """
+        update = getattr(self.bot.seerr, "update_request", None)
+        if update is None:
+            return
+
+        season_numbers: list[int] | None = None
+        if media_type == "tv":
+            season_numbers = _season_numbers_from_created(created, seasons)
+            if not season_numbers and seasons == "all":
+                try:
+                    details = await self.bot.seerr.get_tv_details(result.tmdb_id)
+                    season_numbers = [s.season_number for s in details.seasons]
+                except SeerrError as exc:
+                    logger.warning(
+                        "Could not resolve seasons to apply anime routing to request %s: %s",
+                        request_id,
+                        exc,
+                    )
+                    return
+            if not season_numbers:
+                return
+
+        try:
+            await update(
+                request_id,
+                seasons=season_numbers,
+                **override,
+            )
+        except SeerrError as exc:
+            logger.warning(
+                "Could not apply routing overrides to pending request %s: %s",
+                request_id,
+                exc,
+            )
+
+    async def _announce_request(
+        self,
+        interaction: discord.Interaction,
+        result: SearchResult,
+        seasons: list[int] | str | None,
+        *,
+        pending: bool,
+        routed_anime: bool,
+    ) -> None:
+        """Post an optional standalone request announcement card.
+
+        With PUBLIC_REQUEST_FLOW the search/picker/confirmation is already
+        public, so this only fires when a separate REQUESTS_CHANNEL_ID is set.
+        With the flow off, it makes the request visible without exposing every
+        search result or the requester's quota.
+        """
+        runtime = getattr(self.bot, "runtime", None)
+        if not getattr(runtime, "public_requests", False):
+            return
+
+        channel_id: int | None = None
+        getter = getattr(self.bot, "requests_channel_id", None)
+        if getter is not None:
+            try:
+                channel_id = await getter()
+            except Exception:  # noqa: BLE001 - announcements are best-effort
+                channel_id = None
+
+        # When the interaction itself is public, a second announcement in the
+        # same channel would duplicate the request card. A dedicated requests
+        # channel (different from the command channel) still gets one.
+        if getattr(runtime, "public_request_flow", False):
+            interaction_channel = getattr(interaction, "channel_id", None)
+            if channel_id is None or channel_id == interaction_channel:
+                return
+
+        approvals_id: int | None = None
+        approvals_getter = getattr(self.bot, "approvals_channel_id", None)
+        if approvals_getter is not None:
+            try:
+                approvals_id = await approvals_getter()
+            except Exception:  # noqa: BLE001
+                approvals_id = None
+
+        target_id = channel_id or getattr(interaction, "channel_id", None)
+        if target_id is None:
+            return
+        # A pending approval card already announces the request in this channel.
+        if pending and approvals_id is not None and target_id == approvals_id:
+            return
+
+        channel = None
+        if channel_id is not None:
+            channel = self.bot.get_channel(channel_id)
+            if channel is None:
+                fetch = getattr(self.bot, "fetch_channel", None)
+                if fetch is not None:
+                    try:
+                        channel = await fetch(channel_id)
+                    except Exception:  # noqa: BLE001
+                        channel = None
+        else:
+            channel = getattr(interaction, "channel", None)
+
+        if channel is None or not hasattr(channel, "send"):
+            logger.warning(
+                "Could not resolve a channel for the public request announcement "
+                "(channel id %s)",
+                target_id,
+            )
+            return
+
+        try:
+            await channel.send(
+                embeds=_public_request_embeds(
+                    interaction.user,
+                    result,
+                    seasons,
+                    pending=pending,
+                    routed_anime=routed_anime,
+                )
+            )
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.warning(
+                "Could not post the public request announcement in channel %s: %s",
+                target_id,
+                exc,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +866,67 @@ def _media_embed(result: SearchResult) -> discord.Embed:
     elif result.requested:
         embed.set_footer(text="Already requested")
     return embed
+
+
+def _season_numbers_from_created(
+    created: dict | None, seasons: list[int] | str | None
+) -> list[int]:
+    """Season numbers Seerr actually created, falling back to the picker value."""
+    if isinstance(seasons, list):
+        return [int(s) for s in seasons]
+    numbers: list[int] = []
+    for season in (created or {}).get("seasons") or []:
+        if not isinstance(season, dict):
+            continue
+        number = season.get("seasonNumber")
+        if isinstance(number, int):
+            numbers.append(number)
+    return numbers
+
+
+def _public_request_embeds(
+    user,
+    result: SearchResult,
+    seasons: list[int] | str | None,
+    *,
+    pending: bool,
+    routed_anime: bool,
+) -> list[discord.Embed]:
+    """A public “someone requested this” card, independent of the ephemeral flow."""
+    title = result.title + (f" ({result.year})" if result.year else "")
+    status = "⏳ Pending approval" if pending else "✅ Approved"
+    heading = "🆕 New request" if pending else "✅ New request approved"
+    color = discord.Color.gold() if pending else discord.Color.green()
+
+    embeds: list[discord.Embed] = []
+    if result.poster_url:
+        banner = discord.Embed(title=heading, color=color)
+        banner.set_image(url=result.poster_url)
+        embeds.append(banner)
+        body = discord.Embed(title=title, color=color)
+    else:
+        body = discord.Embed(title=f"{heading} — {title}", color=color)
+
+    body.add_field(
+        name="Requested by",
+        value=getattr(user, "display_name", None) or getattr(user, "name", "Someone"),
+        inline=True,
+    )
+    body.add_field(
+        name="Type",
+        value="📺 TV show" if result.media_type == "tv" else "🎬 Movie",
+        inline=True,
+    )
+    if isinstance(seasons, list) and seasons:
+        body.add_field(name="Seasons", value=", ".join(str(s) for s in seasons), inline=True)
+    elif seasons == "all":
+        body.add_field(name="Seasons", value="All", inline=True)
+    body.add_field(name="Status", value=status, inline=False)
+    if routed_anime:
+        body.add_field(name="Library", value="🎌 Anime", inline=False)
+    body.set_footer(text="VaultRequestrr")
+    embeds.append(body)
+    return embeds
 
 
 def _success_embeds(result: SearchResult, seasons: list[int] | str | None) -> list[discord.Embed]:

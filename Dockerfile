@@ -14,11 +14,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY vaultrequestrr ./vaultrequestrr
 
-# Persisted SQLite link store lives here; mount a volume to keep it.
+# SQLite fallback. Set DATABASE_URL (postgresql://...) to run stateless and
+# avoid mounting a volume at all. No VOLUME is declared here so Kubernetes
+# does not create an anonymous Docker volume when a PVC is not supplied.
 ENV DATABASE_PATH=/data/vaultrequestrr.sqlite3
-VOLUME ["/data"]
 
-# Admin dashboard (only active when WEB_PASSWORD is set).
+# Admin dashboard (only active when WEB_PASSWORD or WEB_AUTH_DISABLED is set).
 EXPOSE 5056
 
 CMD ["python", "-m", "vaultrequestrr"]

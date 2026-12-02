@@ -24,6 +24,13 @@ class RuntimeSettings:
     # Also DM for requests made in the Seerr web UI (persisted). Only linked
     # users can be matched back to a Discord account.
     track_external_requests: bool = True
+    # Post a public announcement for every request (persisted). The message
+    # goes to REQUESTS_CHANNEL_ID when set, otherwise to the channel where the
+    # slash command was used.
+    public_requests: bool = True
+    # Make the slash-command search/picker/confirmation public instead of
+    # ephemeral (persisted). This is the literal "requests are public" flow.
+    public_request_flow: bool = True
 
     @classmethod
     def from_config(cls, config: Config) -> "RuntimeSettings":
@@ -33,5 +40,21 @@ class RuntimeSettings:
             notify_on_declined=config.notify_on_declined,
             notify_on_issue_resolved=config.notify_on_issue_resolved,
             log_level=config.log_level,
+            display_timezone=config.display_timezone or "UTC",
+            allow_all_seasons=(
+                config.allow_all_seasons
+                if config.allow_all_seasons is not None
+                else True
+            ),
             track_external_requests=config.track_external_requests,
+            public_requests=(
+                config.public_requests
+                if config.public_requests is not None
+                else True
+            ),
+            public_request_flow=(
+                config.public_request_flow
+                if config.public_request_flow is not None
+                else True
+            ),
         )

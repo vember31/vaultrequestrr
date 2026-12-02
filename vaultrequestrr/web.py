@@ -111,6 +111,10 @@ class WebDashboard:
 
     @web.middleware
     async def _auth_middleware(self, request: web.Request, handler):
+        # Explicit opt-out: the operator is putting the dashboard behind their
+        # own auth (reverse proxy / SSO) or on a trusted network.
+        if self.bot.config.web_auth_disabled:
+            return await handler(request)
         # The webhook authenticates with its own shared secret, not the session.
         # The logo is public so it loads on the login page too.
         if request.path in ("/login", "/webhook/seerr", "/icon.png"):
@@ -121,6 +125,8 @@ class WebDashboard:
         raise web.HTTPFound("/login")
 
     async def login_page(self, request: web.Request) -> web.Response:
+        if self.bot.config.web_auth_disabled:
+            raise web.HTTPFound("/")
         error = "Incorrect password." if request.query.get("error") else ""
         body = f"""
         <form method="post" action="/login" class="card login">
@@ -134,6 +140,8 @@ class WebDashboard:
         return _html(_layout("Sign in", body, nav=False))
 
     async def login_submit(self, request: web.Request) -> web.Response:
+        if self.bot.config.web_auth_disabled:
+            raise web.HTTPFound("/")
         data = await request.post()
         password = str(data.get("password", ""))
         if self.bot.config.web_password and hmac.compare_digest(
@@ -150,7 +158,9 @@ class WebDashboard:
         token = request.cookies.get(COOKIE)
         if token:
             self._sessions.discard(token)
-        response = web.HTTPFound("/login")
+        response = web.HTTPFound(
+            "/" if self.bot.config.web_auth_disabled else "/login"
+        )
         response.del_cookie(COOKIE)
         raise response
 
@@ -223,7 +233,7 @@ class WebDashboard:
         plex_ok = self.bot.plex is not None
         if not plex_ok:
             plex_msg = "Not connected"
-        elif (await self.bot.store.get_setting("plex_invites_enabled")) == "1":
+        elif await self.bot.plex_invites_enabled():
             plex_msg = "Invites on"
         else:
             plex_msg = "Invites off"
@@ -247,7 +257,7 @@ class WebDashboard:
 
     async def links_page(self, request: web.Request) -> web.Response:
         links = await self.bot.store.list_links()
-        global_limit = await self.bot.store.get_setting("plex_invite_limit") or "3"
+        global_limit = await self.bot.plex_invite_limit()
         rows = ""
         for link in links:
             who = html.escape(link.plex_username or link.email or "—")
@@ -672,6 +682,8 @@ class WebDashboard:
             variables are only the first-run default).</p>
         </div>"""
 
+        requests_channel = await self.bot.requests_channel_id()
+        requests_channel_value = "" if requests_channel is None else str(requests_channel)
         bot_card = f"""
         <div class="card">
           <h2>Bot behaviour</h2>
@@ -684,6 +696,13 @@ class WebDashboard:
               <span class="muted small">Covers requests users make outside the bot. Only users who have linked their account (made at least one request through the bot) can be matched to a Discord account.</span></label>
             <label class="check"><input type="checkbox" name="allow_all_seasons" {_checked(rt.allow_all_seasons)}> Allow users to request “All seasons” of a show<br>
               <span class="muted small">Untick on servers with strict season quotas — users then have to pick individual seasons.</span></label>
+            <label class="check"><input type="checkbox" name="public_request_flow" {_checked(rt.public_request_flow)}> Make the request search and picker public (not ephemeral)<br>
+              <span class="muted small">Everyone in the channel sees the search results, season picker and final request confirmation.</span></label>
+            <label class="check"><input type="checkbox" name="public_requests" {_checked(rt.public_requests)}> Post a separate announcement card for every request<br>
+              <span class="muted small">Useful with the public flow off, or to mirror requests into a dedicated channel.</span></label>
+            <label class="field">Public requests channel ID (optional)
+              <input type="text" name="requests_channel_id" value="{html.escape(requests_channel_value)}" placeholder="leave blank to post in the channel where the command was used">
+            </label>
             <label class="field">Log level
               <select name="log_level">{_log_options(rt.log_level)}</select>
             </label>
@@ -692,7 +711,7 @@ class WebDashboard:
             </label>
             <button type="submit">Save settings</button>
           </form>
-          <p class="muted small">These apply immediately but reset to env defaults on restart (the timezone, the “All seasons” toggle and the web-UI request toggle are persisted in the database).</p>
+          <p class="muted small">These apply immediately. The timezone, “All seasons”, web-UI tracking and public-request settings are persisted. Environment variables (<code>ALLOW_ALL_SEASONS</code>, <code>DISPLAY_TIMEZONE</code>, <code>PUBLIC_REQUESTS</code>, <code>PUBLIC_REQUEST_FLOW</code>, <code>REQUESTS_CHANNEL_ID</code>) override the saved values.</p>
         </div>"""
 
         # Grouped into tabs so the page reads as sections rather than one long
@@ -786,9 +805,18 @@ class WebDashboard:
 
     async def _issues_card(self) -> str:
         """Manage who is notified about reported issues + the optional issue channel."""
-        # Show the raw configured values (blank = "use the approval settings").
-        ids_value = await self.bot.store.get_setting("issue_notify_discord_ids") or ""
-        channel_value = await self.bot.store.get_setting("issues_channel_id") or ""
+        env_ids = self.bot.config.issue_notify_discord_ids
+        ids_value = (
+            ",".join(str(i) for i in env_ids)
+            if env_ids
+            else (await self.bot.store.get_setting("issue_notify_discord_ids") or "")
+        )
+        env_channel = self.bot.config.issues_channel_id
+        channel_value = (
+            str(env_channel)
+            if env_channel is not None
+            else (await self.bot.store.get_setting("issues_channel_id") or "")
+        )
         return f"""
         <div class="card">
           <h2>Issue notifications</h2>
@@ -804,7 +832,9 @@ class WebDashboard:
           <p class="muted small">When a user files an issue, these people are DM'd a card with
             <strong>Re-grab</strong> / <strong>Resolve</strong> buttons (and may act on them); if a
             channel id is set, the card is posted there too. Leave either field blank to reuse the
-            approver list / approvals channel above. Stored in the database.</p>
+            approver list / approvals channel above. Stored in the database; the
+            <code>ISSUE_NOTIFY_DISCORD_IDS</code> / <code>ISSUES_CHANNEL_ID</code> env vars
+            override these fields when set.</p>
         </div>
         """
 
@@ -955,7 +985,9 @@ class WebDashboard:
           <h2>Radarr / Sonarr connections</h2>
           <p class="muted small">VaultRequestrr talks to these directly with its own
             credentials for re-search, media details, and manual search. Seerr is only
-            used to locate which instance holds a title.</p>
+            used to locate which instance holds a title. Connections defined by
+            <code>RADARR_*</code> / <code>SONARR_*</code> env vars are refreshed at
+            startup and cannot be permanently deleted from this page.</p>
           <table>
             <thead><tr><th>Label</th><th>Type</th><th>URL</th><th>Flags</th><th>Actions</th></tr></thead>
             <tbody>{rows}</tbody>
@@ -1462,8 +1494,16 @@ class WebDashboard:
 
     async def _plex_card(self) -> str:
         """Render the Plex Invites card in one of three states."""
-        token = await self.bot.store.get_setting("plex_token")
-        machine_id = await self.bot.store.get_setting("plex_machine_id")
+        token = await self.bot.plex_token()
+        machine_id = await self.bot.plex_machine_id()
+        env_managed = bool(self.bot.config.plex_token or self.bot.config.plex_machine_id)
+        env_note = (
+            '<p class="muted small">The connection is defined by the '
+            '<code>PLEX_TOKEN</code> / <code>PLEX_MACHINE_ID</code> environment '
+            "variables, which take precedence over these controls.</p>"
+            if env_managed
+            else ""
+        )
 
         if not token:
             # State A: not authenticated — offer Login with Plex.
@@ -1480,7 +1520,7 @@ class WebDashboard:
             # State C: fully connected — invite controls.
             inner = await self._plex_invite_controls()
 
-        return f'<div class="card"><h2>Plex Invites</h2>{inner}</div>'
+        return f'<div class="card"><h2>Plex Invites</h2>{env_note}{inner}</div>'
 
     async def _plex_server_picker(self, token: str) -> str:
         client_id = await self.bot.plex_client_id()
@@ -1519,14 +1559,19 @@ class WebDashboard:
         """
 
     async def _plex_invite_controls(self) -> str:
-        server_name = await self.bot.store.get_setting("plex_server_name") or "your Plex server"
-        enabled = (await self.bot.store.get_setting("plex_invites_enabled")) == "1"
-        limit = await self.bot.store.get_setting("plex_invite_limit") or "3"
+        server_name = await self.bot.plex_server_name() or "your Plex server"
+        enabled = await self.bot.plex_invites_enabled()
+        limit = str(await self.bot.plex_invite_limit())
         selected = {
             part.strip()
-            for part in (await self.bot.store.get_setting("plex_shared_libraries") or "").split(",")
+            for part in (await self.bot.plex_shared_libraries()).split(",")
             if part.strip()
         }
+        env_settings = (
+            '<p class="muted small"><code>PLEX_INVITES_ENABLED</code>, '
+            '<code>PLEX_INVITE_LIMIT</code> and <code>PLEX_SHARED_LIBRARIES</code> '
+            "override these controls when set.</p>"
+        )
 
         lib_rows = ""
         if self.bot.plex is not None:
@@ -1558,6 +1603,7 @@ class WebDashboard:
           {lib_rows}
           <button type="submit">Save invite settings</button>
         </form>
+        {env_settings}
         """
 
     async def plex_login_action(self, request: web.Request) -> web.Response:
@@ -1595,7 +1641,7 @@ class WebDashboard:
     async def plex_server_action(self, request: web.Request) -> web.Response:
         data = await request.post()
         machine_id, _, name = str(data.get("server", "")).partition("|")
-        token = await self.bot.store.get_setting("plex_token")
+        token = await self.bot.plex_token()
         if not (machine_id and token):
             raise web.HTTPFound("/settings?msg=" + _q("Pick a server first."))
         await self.bot.store.set_setting("plex_machine_id", machine_id)
@@ -1632,25 +1678,42 @@ class WebDashboard:
         rt.notify_on_available = "notify_on_available" in data
         rt.notify_on_declined = "notify_on_declined" in data
         rt.notify_on_issue_resolved = "notify_on_issue_resolved" in data
-        rt.allow_all_seasons = "allow_all_seasons" in data
-        await self.bot.store.set_setting(
-            "allow_all_seasons", "1" if rt.allow_all_seasons else "0"
-        )
+        if self.bot.config.allow_all_seasons is None:
+            rt.allow_all_seasons = "allow_all_seasons" in data
+            await self.bot.store.set_setting(
+                "allow_all_seasons", "1" if rt.allow_all_seasons else "0"
+            )
         rt.track_external_requests = "track_external_requests" in data
         await self.bot.store.set_setting(
             "track_external_requests", "1" if rt.track_external_requests else "0"
         )
+        if self.bot.config.public_requests is None:
+            rt.public_requests = "public_requests" in data
+            await self.bot.store.set_setting(
+                "public_requests", "1" if rt.public_requests else "0"
+            )
+        if self.bot.config.public_request_flow is None:
+            rt.public_request_flow = "public_request_flow" in data
+            await self.bot.store.set_setting(
+                "public_request_flow", "1" if rt.public_request_flow else "0"
+            )
+        if self.bot.config.requests_channel_id is None:
+            channel = str(data.get("requests_channel_id", "")).strip()
+            await self.bot.store.set_setting(
+                "requests_channel_id", channel if channel.isdigit() else ""
+            )
         level = str(data.get("log_level", rt.log_level)).upper()
         if level in ("DEBUG", "INFO", "WARNING", "ERROR"):
             rt.log_level = level
             logging.getLogger("vaultrequestrr").setLevel(level)
-        tz = str(data.get("display_timezone", "UTC")).strip()
-        try:
-            ZoneInfo(tz)
-            rt.display_timezone = tz
-            await self.bot.store.set_setting("display_timezone", tz)
-        except (ZoneInfoNotFoundError, KeyError):
-            pass
+        if self.bot.config.display_timezone is None:
+            tz = str(data.get("display_timezone", "UTC")).strip()
+            try:
+                ZoneInfo(tz)
+                rt.display_timezone = tz
+                await self.bot.store.set_setting("display_timezone", tz)
+            except (ZoneInfoNotFoundError, KeyError):
+                pass
         raise web.HTTPFound("/settings?msg=" + _q("Settings saved."))
 
 

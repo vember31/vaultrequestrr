@@ -133,11 +133,12 @@ async def test_search_dedupes_across_pages():
 
 
 @pytest.mark.asyncio
-async def test_create_movie_request_body():
+async def test_create_movie_request_impersonates_the_linked_user():
     captured = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured["body"] = json.loads(request.content)
+        captured["api_user"] = request.headers.get("X-API-User")
         assert request.headers["X-Api-Key"] == "key"
         return httpx.Response(201, json={"id": 99})
 
@@ -147,7 +148,29 @@ async def test_create_movie_request_body():
     finally:
         await client.aclose()
 
-    assert captured["body"] == {"mediaType": "movie", "mediaId": 603, "is4k": False, "userId": 7}
+    assert captured["body"] == {"mediaType": "movie", "mediaId": 603, "is4k": False}
+    # Seerr evaluates auto-approve against X-API-User, not the global API key owner.
+    assert captured["api_user"] == "7"
+    assert "userId" not in captured["body"]
+
+
+@pytest.mark.asyncio
+async def test_create_request_can_opt_out_of_impersonation():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        captured["api_user"] = request.headers.get("X-API-User")
+        return httpx.Response(201, json={"id": 99})
+
+    client = make_client(handler)
+    try:
+        await client.create_request("movie", 603, user_id=7, impersonate=False)
+    finally:
+        await client.aclose()
+
+    assert captured["body"]["userId"] == 7
+    assert captured["api_user"] is None
 
 
 @pytest.mark.asyncio
@@ -156,6 +179,7 @@ async def test_create_tv_request_includes_seasons():
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured["body"] = json.loads(request.content)
+        captured["api_user"] = request.headers.get("X-API-User")
         return httpx.Response(201, json={"id": 1})
 
     client = make_client(handler)
@@ -165,7 +189,8 @@ async def test_create_tv_request_includes_seasons():
         await client.aclose()
 
     assert captured["body"]["seasons"] == [1, 2]
-    assert captured["body"]["userId"] == 3
+    assert captured["api_user"] == "3"
+    assert "userId" not in captured["body"]
 
 
 @pytest.mark.asyncio
@@ -223,6 +248,31 @@ async def test_create_request_omits_unset_routing_overrides():
 
     for field in ("serverId", "profileId", "rootFolder", "languageProfileId", "tags"):
         assert field not in captured["body"]
+
+
+@pytest.mark.asyncio
+async def test_update_request_sends_routing_fields_and_seasons():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["method"] = request.method
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"id": 5})
+
+    client = make_client(handler)
+    try:
+        await client.update_request(5, seasons=[1, 2], server_id=2, profile_id=7)
+    finally:
+        await client.aclose()
+
+    assert captured["method"] == "PUT"
+    assert captured["path"] == "/api/v1/request/5"
+    assert captured["body"] == {
+        "seasons": [1, 2],
+        "serverId": 2,
+        "profileId": 7,
+    }
 
 
 # -- add_discord_id merge --------------------------------------------------

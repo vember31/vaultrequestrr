@@ -5,10 +5,12 @@ Flow:
            ->  enter the friend's Plex email in a modal
            ->  share the server with them via the Plex API (Plex emails them)
 
-Invites are gated three ways: Plex must be connected and invites enabled by an
-admin, the inviter must have linked their own Plex/Seerr account, and each user
-has a configurable cap on how many friends they can invite (default 3). Plex
-itself delivers the invite by email — Discord only triggers it.
+Invites are gated four ways: Plex must be connected and invites enabled by an
+admin, the inviter must be an admin/approver (unless
+``INVITE_ADMINS_ONLY=false``), the inviter must have linked their own
+Plex/Seerr account, and each user has a configurable cap on how many friends
+they can invite (default 3). Plex itself delivers the invite by email — Discord
+only triggers it.
 """
 from __future__ import annotations
 
@@ -37,17 +39,27 @@ class InviteCog(commands.Cog):
 
     # -- settings helpers --------------------------------------------------
 
+    async def _invite_allowed(self, user) -> bool:  # type: ignore[no-untyped-def]
+        """Whether this user may use /invite.
+
+        Defaults to the configured approver/admin list plus Discord server
+        administrators; set ``INVITE_ADMINS_ONLY=false`` to restore the old
+        "any linked user" rule.
+        """
+        if not self.bot.config.invite_admins_only:
+            return True
+        if await self.bot.is_admin(user.id):
+            return True
+        permissions = getattr(user, "guild_permissions", None)
+        return bool(permissions and getattr(permissions, "administrator", False))
+
     async def _invites_enabled(self) -> bool:
         if self.bot.plex is None:
             return False
-        return (await self.bot.store.get_setting("plex_invites_enabled")) == "1"
+        return await self.bot.plex_invites_enabled()
 
     async def _global_limit(self) -> int:
-        raw = await self.bot.store.get_setting("plex_invite_limit")
-        try:
-            return int(raw) if raw is not None else DEFAULT_INVITE_LIMIT
-        except ValueError:
-            return DEFAULT_INVITE_LIMIT
+        return await self.bot.plex_invite_limit()
 
     async def _effective_limit(self, discord_id: str, link=None) -> int:  # type: ignore[no-untyped-def]
         """Per-user override (set by an admin in the dashboard) or the global default."""
@@ -58,7 +70,7 @@ class InviteCog(commands.Cog):
         return await self._global_limit()
 
     async def _shared_libraries(self) -> list[int]:
-        raw = await self.bot.store.get_setting("plex_shared_libraries") or ""
+        raw = await self.bot.plex_shared_libraries()
         ids: list[int] = []
         for part in raw.split(","):
             part = part.strip()
@@ -73,6 +85,12 @@ class InviteCog(commands.Cog):
 
     @app_commands.command(name="invite", description="Invite a friend to Plex")
     async def invite(self, interaction: discord.Interaction) -> None:
+        if not await self._invite_allowed(interaction.user):
+            await interaction.response.send_message(
+                "⛔ Only admins can invite friends.", ephemeral=True
+            )
+            return
+
         if not await self._invites_enabled():
             await interaction.response.send_message(
                 "Plex invites aren't enabled right now — ask an admin to set it up.",
@@ -103,6 +121,14 @@ class InviteCog(commands.Cog):
         """Issue the Plex share. Assumes the interaction is already deferred."""
         discord_id = str(interaction.user.id)
         email = email.strip()
+
+        # Re-check at submit time: a modal may have been opened before the
+        # admin-only rule was enabled, or by a stale view.
+        if not await self._invite_allowed(interaction.user):
+            await interaction.followup.send(
+                "⛔ Only admins can invite friends.", ephemeral=True
+            )
+            return
 
         if self.bot.plex is None:
             await interaction.followup.send(
@@ -212,6 +238,11 @@ class InvitePromptView(discord.ui.View):
     @discord.ui.button(label="Invite a friend", style=discord.ButtonStyle.success)
     async def invite(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         discord_id = str(interaction.user.id)
+        if not await self._cog._invite_allowed(interaction.user):
+            await interaction.response.send_message(
+                "⛔ Only admins can invite friends.", ephemeral=True
+            )
+            return
         limit = await self._cog._effective_limit(discord_id)
         used = await self._cog.bot.store.count_invites(discord_id)
         if used >= limit:

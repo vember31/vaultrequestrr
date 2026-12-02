@@ -52,3 +52,83 @@ def test_anime_routing_parses_env(monkeypatch):
     assert cfg.anime_sonarr_profile_id == 7
     assert cfg.anime_sonarr_root_folder == "/tv/anime"
     assert cfg.anime_radarr_server_id == 3
+
+
+def test_database_url_and_web_auth_env(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/vaultrequestrr")
+    monkeypatch.setenv("WEB_AUTH_DISABLED", "true")
+
+    cfg = Config.from_env()
+
+    assert cfg.database_url == "postgresql://u:p@db:5432/vaultrequestrr"
+    assert cfg.web_auth_disabled is True
+
+
+def test_invalid_database_url_rejected(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "mysql://nope")
+
+    with pytest.raises(ConfigError):
+        Config.from_env()
+
+
+def test_web_only_settings_have_env_fallbacks(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("PUBLIC_REQUESTS", "true")
+    monkeypatch.setenv("PUBLIC_REQUEST_FLOW", "false")
+    monkeypatch.setenv("REQUESTS_CHANNEL_ID", "123")
+    monkeypatch.setenv("ISSUE_NOTIFY_DISCORD_IDS", "9,10")
+    monkeypatch.setenv("ISSUES_CHANNEL_ID", "456")
+    monkeypatch.setenv("ALLOW_ALL_SEASONS", "false")
+    monkeypatch.setenv("DISPLAY_TIMEZONE", "Europe/London")
+    monkeypatch.setenv("ENABLE_ANIME_COMMAND", "false")
+    monkeypatch.setenv("INVITE_ADMINS_ONLY", "false")
+    monkeypatch.setenv("PLEX_TOKEN", "plex-token")
+    monkeypatch.setenv("PLEX_MACHINE_ID", "machine")
+    monkeypatch.setenv("PLEX_INVITES_ENABLED", "true")
+    monkeypatch.setenv("PLEX_INVITE_LIMIT", "5")
+    monkeypatch.setenv("PLEX_SHARED_LIBRARIES", "1,2")
+    monkeypatch.setenv("RADARR_URL", "http://radarr:7878")
+    monkeypatch.setenv("RADARR_API_KEY", "rk")
+    monkeypatch.setenv("SONARR_URL", "http://sonarr:8989")
+    monkeypatch.setenv("SONARR_API_KEY", "sk")
+
+    cfg = Config.from_env()
+
+    assert cfg.public_requests is True
+    assert cfg.public_request_flow is False
+    assert cfg.requests_channel_id == 123
+    assert cfg.issue_notify_discord_ids == (9, 10)
+    assert cfg.issues_channel_id == 456
+    assert cfg.allow_all_seasons is False
+    assert cfg.display_timezone == "Europe/London"
+    assert cfg.enable_anime_command is False
+    assert cfg.invite_admins_only is False
+    assert cfg.plex_token == "plex-token"
+    assert cfg.plex_machine_id == "machine"
+    assert cfg.plex_invites_enabled is True
+    assert cfg.plex_invite_limit == 5
+    assert cfg.plex_shared_libraries == "1,2"
+    assert cfg.radarr_url == "http://radarr:7878"
+    assert cfg.sonarr_api_key == "sk"
+
+
+def test_command_defaults(monkeypatch):
+    _set_required(monkeypatch)
+
+    cfg = Config.from_env()
+    assert cfg.enable_anime_command is False  # fork default
+    assert cfg.invite_admins_only is True
+
+    monkeypatch.setenv("ENABLE_ANIME_COMMAND", "true")
+    cfg = Config.from_env()
+    assert cfg.enable_anime_command is True
+
+
+def test_unknown_timezone_rejected(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.setenv("DISPLAY_TIMEZONE", "Mars/Olympus_Mons")
+
+    with pytest.raises(ConfigError):
+        Config.from_env()
