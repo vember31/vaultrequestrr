@@ -340,6 +340,41 @@ async def test_tv_details_marks_available_and_requested_seasons():
     assert not by_num[3].available and not by_num[3].requested
 
 
+# -- get_media_requests ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_media_requests_parses_ids_seasons_and_requester():
+    payload = {
+        "mediaInfo": {
+            "requests": [
+                {
+                    "id": 55,
+                    "status": 2,
+                    "requestedBy": {"id": 7},
+                    "seasons": [{"seasonNumber": 2}, {"seasonNumber": 1}],
+                },
+                {"id": "not-an-int", "status": 2},
+            ]
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = make_client(handler)
+    try:
+        refs = await client.get_media_requests("tv", 1399)
+    finally:
+        await client.aclose()
+
+    assert len(refs) == 1
+    assert refs[0].id == 55
+    assert refs[0].status == 2
+    assert refs[0].requested_by_id == 7
+    assert refs[0].seasons == (1, 2)
+
+
 # -- get_request -----------------------------------------------------------
 
 

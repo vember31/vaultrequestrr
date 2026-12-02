@@ -73,6 +73,10 @@ class Config:
     # Slash-command availability / permissions.
     enable_anime_command: bool
     invite_admins_only: bool
+    # Discord presence/status. None means "use the dashboard value".
+    bot_status_text: str | None
+    bot_status_type: str | None
+    bot_status_url: str | None
     # Plex invites (dashboard-only until now). None means "use the dashboard".
     plex_token: str | None
     plex_machine_id: str | None
@@ -183,6 +187,9 @@ class Config:
             invite_admins_only=_bool(
                 os.getenv("INVITE_ADMINS_ONLY"), default=True
             ),
+            bot_status_text=_optional_str(os.getenv("BOT_STATUS_TEXT")),
+            bot_status_type=_optional_str(os.getenv("BOT_STATUS_TYPE")),
+            bot_status_url=_optional_str(os.getenv("BOT_STATUS_URL")),
             plex_token=_optional_str(os.getenv("PLEX_TOKEN")),
             plex_machine_id=_optional_str(os.getenv("PLEX_MACHINE_ID")),
             plex_server_name=_optional_str(os.getenv("PLEX_SERVER_NAME")),

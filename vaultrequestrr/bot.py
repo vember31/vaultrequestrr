@@ -333,6 +333,19 @@ class VaultRequestrr(commands.Bot):
             if flow is not None:
                 self.runtime.public_request_flow = flow != "0"
 
+        if self.config.bot_status_text is None:
+            status_text = await self.store.get_setting("bot_status_text")
+            if status_text is not None:
+                self.runtime.bot_status_text = status_text
+        if self.config.bot_status_type is None:
+            status_type = await self.store.get_setting("bot_status_type")
+            if status_type is not None:
+                self.runtime.bot_status_type = status_type
+        if self.config.bot_status_url is None:
+            status_url = await self.store.get_setting("bot_status_url")
+            if status_url is not None:
+                self.runtime.bot_status_url = status_url
+
         # Restore the web-UI request tracking toggle.
         track_external = await self.store.get_setting("track_external_requests")
         if track_external is not None:
@@ -402,8 +415,45 @@ class VaultRequestrr(commands.Bot):
                 "Admin dashboard disabled (set WEB_PASSWORD or WEB_AUTH_DISABLED to enable)"
             )
 
+    async def apply_bot_status(self) -> None:
+        """Apply the configured Discord presence/activity."""
+        text = (self.runtime.bot_status_text or "").strip()
+        if not text:
+            await self.change_presence(activity=None)
+            return
+
+        kinds = {
+            "playing": discord.ActivityType.playing,
+            "watching": discord.ActivityType.watching,
+            "listening": discord.ActivityType.listening,
+            "competing": discord.ActivityType.competing,
+            "streaming": discord.ActivityType.streaming,
+        }
+        kind = (self.runtime.bot_status_type or "watching").strip().lower()
+        activity_type = kinds.get(kind, discord.ActivityType.watching)
+        url = (self.runtime.bot_status_url or "").strip()
+        if activity_type is discord.ActivityType.streaming:
+            if not url.startswith(("http://", "https://")):
+                logger.warning(
+                    "BOT_STATUS_TYPE=streaming requires a valid BOT_STATUS_URL; "
+                    "falling back to watching"
+                )
+                activity_type = discord.ActivityType.watching
+            else:
+                await self.change_presence(
+                    activity=discord.Activity(type=activity_type, name=text, url=url)
+                )
+                return
+        await self.change_presence(
+            activity=discord.Activity(type=activity_type, name=text)
+        )
+
     async def on_ready(self) -> None:
         logger.info("Logged in as %s (id=%s)", self.user, getattr(self.user, "id", "?"))
+        try:
+            await self.apply_bot_status()
+        except (discord.HTTPException, ValueError) as exc:
+            logger.warning("Could not set bot status: %s", exc)
 
     async def close(self) -> None:
         self.notifications.stop()

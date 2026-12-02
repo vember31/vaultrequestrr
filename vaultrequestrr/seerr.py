@@ -228,6 +228,16 @@ class PendingRequest:
     media_status: int | None = None  # STATUS_* code
 
 
+@dataclass(frozen=True)
+class MediaRequestRef:
+    """An existing Seerr request found via media details or the request list."""
+
+    id: int
+    status: int | None
+    requested_by_id: int | None = None
+    seasons: tuple[int, ...] = ()
+
+
 class SeerrClient:
     def __init__(
         self,
@@ -425,6 +435,69 @@ class SeerrClient:
             title=data.get("name") or data.get("title") or str(tmdb_id),
             seasons=seasons,
         )
+
+    async def get_media_requests(
+        self, media_type: MediaType, tmdb_id: int
+    ) -> list[MediaRequestRef]:
+        """Existing requests attached to a movie/TV title.
+
+        Media details expose ``mediaInfo.requests`` with full request ids on
+        current Seerr versions. If a server omits them (or omits the ids), fall
+        back to scanning the request list for a matching tmdb id.
+        """
+        endpoint = "tv" if media_type == "tv" else "movie"
+        data = await self._get(f"{endpoint}/{tmdb_id}")
+        media_info = data.get("mediaInfo") or {}
+
+        refs: list[MediaRequestRef] = []
+        for raw in media_info.get("requests") or []:
+            if not isinstance(raw, dict):
+                continue
+            request_id = raw.get("id")
+            if not isinstance(request_id, int):
+                continue
+            requested_by = raw.get("requestedBy")
+            requested_by_id = (
+                requested_by.get("id") if isinstance(requested_by, dict) else None
+            )
+            seasons = tuple(
+                sorted(
+                    {
+                        season.get("seasonNumber")
+                        for season in raw.get("seasons") or []
+                        if isinstance(season, dict)
+                        and isinstance(season.get("seasonNumber"), int)
+                    }
+                )
+            )
+            refs.append(
+                MediaRequestRef(
+                    id=request_id,
+                    status=raw.get("status"),
+                    requested_by_id=requested_by_id,
+                    seasons=seasons,
+                )
+            )
+        if refs:
+            return refs
+
+        # Fallback for servers that don't include request ids in mediaInfo.
+        try:
+            rows = await self.list_requests(filter="all", sort="added", take=100)
+        except SeerrError:
+            return []
+        for row in rows:
+            if row.media_type != media_type or row.tmdb_id != tmdb_id:
+                continue
+            refs.append(
+                MediaRequestRef(
+                    id=row.id,
+                    status=row.request_status,
+                    requested_by_id=row.requested_by_id,
+                    seasons=tuple(sorted(row.seasons)),
+                )
+            )
+        return refs
 
     async def get_poster_url(self, media_type: MediaType, tmdb_id: int) -> str | None:
         """Resolve the TMDB poster URL for a movie or TV title, or None."""

@@ -101,6 +101,20 @@ async def test_tracked_request_recipients(store):
 
 
 @pytest.mark.asyncio
+async def test_request_subscribers_and_myrequests(store):
+    await store.add_tracked_request(1, "42", "movie", 603, "The Matrix", None)
+    assert await store.add_request_subscriber(1, "43") is True
+    assert await store.add_request_subscriber(1, "43") is False
+    assert await store.list_request_subscribers(1) == ["43"]
+
+    # A subscriber sees the request in /myrequests even though they aren't the owner.
+    assert [row.request_id for row in await store.list_tracked_for("43")] == [1]
+
+    await store.remove_tracked(1)
+    assert await store.list_request_subscribers(1) == []
+
+
+@pytest.mark.asyncio
 async def test_get_tracked_and_list_for_user(store):
     await store.add_tracked_request(1, "42", "movie", 603, "The Matrix", None)
     await store.add_tracked_request(2, "42", "tv", 1396, "Breaking Bad", "all")

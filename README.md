@@ -69,6 +69,11 @@ user.
 - **Admin bulk linking** — import links from Discord IDs already stored in
   Seerr's notification settings, or paste bulk mappings, so users don't have to
   self-link first
+- **Notify me for existing requests** — if a movie or season is already
+  requested, subscribe to its availability/decline DM instead of requesting a
+  duplicate
+- **Custom bot status** — configure the Discord presence text/type from env vars
+  or the dashboard
 - **PostgreSQL or SQLite** — choose a stateless PostgreSQL deployment or the
   original single-file SQLite store
 - **Issue reporting with automated re-grab** — users report bad video/audio/subtitles;
@@ -118,6 +123,28 @@ authentication (or `WEB_AUTH_DISABLED` if you deliberately disabled it).
 When a request made in the Seerr web UI belongs to a user with multiple linked
 Discord IDs, availability/decline DMs go to **all** of them. Requests submitted
 through the Discord bot still only DM the original requester.
+
+## Already-requested media
+
+If a movie or TV season is already requested, the picker shows **Notify me**
+instead of allowing a duplicate request. Clicking it subscribes you to the
+existing request's availability/decline DMs; `/myrequests` includes subscribed
+items too. For web-UI requests, notifications go to every Discord ID linked to
+the requesting Seerr user.
+
+## Bot status
+
+Set the bot's Discord presence from the dashboard **Settings → Bot status**, or
+via environment variables:
+
+```env
+BOT_STATUS_TEXT=Request movies with /movie
+BOT_STATUS_TYPE=watching   # playing, watching, listening, competing, streaming
+BOT_STATUS_URL=            # required for streaming
+```
+
+Leave `BOT_STATUS_TEXT` blank to clear the custom activity. Env values override
+the dashboard.
 
 ## Quick start
 

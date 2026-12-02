@@ -11,6 +11,7 @@ available / declined, then stops tracking it.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 import discord
 from discord.ext import tasks
@@ -19,7 +20,9 @@ from .arr import ArrError
 from .seerr import (
     ISSUE_RESOLVED,
     ISSUE_TYPE_LABELS,
+    REQUEST_APPROVED,
     REQUEST_DECLINED,
+    REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PARTIALLY_AVAILABLE,
     PendingRequest,
@@ -30,6 +33,13 @@ from .seerr import (
 from .store import TrackedIssue, TrackedRequest
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SubscriptionResult:
+    subscribed: int
+    already_available: bool = False
+    declined: bool = False
 
 # When no Seerr webhook is configured, polling is the only delivery path, so we
 # poll at this tighter cadence for near-real-time DMs. With a webhook set, the
@@ -248,6 +258,91 @@ class NotificationService:
         if tracked is None:
             return
         await self._check_one(tracked)
+
+    # -- subscriptions to existing requests --------------------------------
+
+    async def subscribe(
+        self,
+        discord_id: str,
+        media_type: str,
+        tmdb_id: int,
+        title: str | None,
+        seasons: list[int] | str | None,
+    ) -> SubscriptionResult:
+        """Add a Discord user to the notification recipients of an existing request.
+
+        This is what the “Notify me” button uses when a title/season is already
+        requested. The existing request is tracked (or adopted) so the normal
+        poller handles the availability/decline DM.
+        """
+        refs = await self.bot.seerr.get_media_requests(media_type, tmdb_id)
+        active = [
+            ref
+            for ref in refs
+            if ref.status in (REQUEST_PENDING, REQUEST_APPROVED)
+        ]
+        if media_type == "tv" and seasons not in (None, "all"):
+            wanted = set(seasons)  # type: ignore[arg-type]
+            active = [
+                ref
+                for ref in active
+                if not ref.seasons or wanted.intersection(ref.seasons)
+            ]
+
+        subscribed = 0
+        already_available = False
+        declined = False
+        for ref in active:
+            tracked = await self.bot.store.get_tracked(ref.id)
+            if tracked is not None:
+                if tracked.notified_available:
+                    already_available = True
+                    continue
+                if tracked.notified_declined:
+                    declined = True
+                    continue
+            else:
+                links = []
+                if ref.requested_by_id is not None:
+                    links = await self.bot.store.list_by_seerr_user(
+                        ref.requested_by_id
+                    )
+                if links:
+                    primary = links[0].discord_id
+                    owner_ids = [link.discord_id for link in links]
+                else:
+                    # The original requester isn't linked (or Seerr didn't tell
+                    # us who it was). Use the subscriber as the track owner so
+                    # the poller has someone to resolve quota/links against.
+                    primary = discord_id
+                    owner_ids = [discord_id]
+
+                tracked_seasons = None
+                if media_type == "tv":
+                    tracked_seasons = (
+                        ",".join(str(number) for number in ref.seasons)
+                        if ref.seasons
+                        else "all"
+                    )
+                await self.bot.store.add_tracked_request(
+                    ref.id,
+                    primary,
+                    media_type,
+                    tmdb_id,
+                    title,
+                    tracked_seasons,
+                    source="seerr",
+                    discord_ids=owner_ids,
+                )
+
+            await self.bot.store.add_request_subscriber(ref.id, discord_id)
+            subscribed += 1
+
+        return SubscriptionResult(
+            subscribed=subscribed,
+            already_available=already_available,
+            declined=declined,
+        )
 
     # -- external (web-UI) requests ----------------------------------------
 
@@ -705,9 +800,14 @@ class NotificationService:
                     recipients = [link.discord_id for link in links]
         if not recipients:
             recipients = [tracked.discord_id]
+        subscribers = await self.bot.store.list_request_subscribers(
+            tracked.request_id
+        )
+        recipients = [*recipients, *subscribers]
         # A Seerr user can have several linked Discord accounts. Requests
         # adopted from the Seerr web UI DM all of them; bot-submitted requests
-        # only have the original requester in this table.
+        # only have the original requester in this table. Explicit “Notify me”
+        # subscribers are added to both.
         for discord_id in dict.fromkeys(recipients):
             try:
                 user = await self.bot.fetch_user(int(discord_id))

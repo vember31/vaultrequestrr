@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import discord
 from aiohttp import web
 
 from .arr import ArrClient, ArrError
@@ -81,6 +82,7 @@ class WebDashboard:
                 web.get("/logs", self.logs_page),
                 web.get("/settings", self.settings_page),
                 web.post("/settings", self.settings_action),
+                web.post("/settings/status", self.status_action),
                 web.post("/settings/connection", self.connection_action),
                 web.post("/settings/webhook", self.webhook_action),
                 web.post("/settings/admins", self.admins_action),
@@ -776,6 +778,7 @@ class WebDashboard:
             variables are only the first-run default).</p>
         </div>"""
 
+        status_card = self._status_card()
         requests_channel = await self.bot.requests_channel_id()
         requests_channel_value = "" if requests_channel is None else str(requests_channel)
         bot_card = f"""
@@ -811,7 +814,7 @@ class WebDashboard:
         # Grouped into tabs so the page reads as sections rather than one long
         # scroll. Falls back to a flat stack when JS is off (see _SETTINGS_TABS_JS).
         tabs = [
-            ("general", "General", "settings", seerr_card + bot_card),
+            ("general", "General", "settings", seerr_card + bot_card + status_card),
             ("approvals", "Approvals & Issues", "approvals", admins_card + issues_card),
             ("notifications", "Notifications", "mail", webhook_card),
             ("services", "Services", "server", arr_card + anime_card),
@@ -835,6 +838,51 @@ class WebDashboard:
         {_SETTINGS_TABS_JS}
         """
         return _html(_layout("Settings", body))
+
+    def _status_card(self) -> str:
+        rt = self.bot.runtime
+        kind = (rt.bot_status_type or "watching").lower()
+        options = "".join(
+            f'<option value="{value}"{" selected" if value == kind else ""}>{label}</option>'
+            for value, label in (
+                ("playing", "Playing"),
+                ("watching", "Watching"),
+                ("listening", "Listening to"),
+                ("competing", "Competing in"),
+                ("streaming", "Streaming"),
+            )
+        )
+        env_managed = any(
+            getattr(self.bot.config, f"bot_status_{field}", None) is not None
+            for field in ("text", "type", "url")
+        )
+        env_note = (
+            '<p class="muted small">Environment variables '
+            "(<code>BOT_STATUS_TEXT</code>, <code>BOT_STATUS_TYPE</code>, "
+            "<code>BOT_STATUS_URL</code>) override these fields.</p>"
+            if env_managed
+            else ""
+        )
+        return f"""
+        <div class="card">
+          <h2>Bot status</h2>
+          <form method="post" action="/settings/status">
+            <label class="field">Status text
+              <input type="text" name="bot_status_text" value="{html.escape(rt.bot_status_text)}" placeholder="e.g. Request movies with /movie">
+            </label>
+            <label class="field">Activity type
+              <select name="bot_status_type">{options}</select>
+            </label>
+            <label class="field">Streaming URL (only used for “Streaming”)
+              <input type="text" name="bot_status_url" value="{html.escape(rt.bot_status_url)}" placeholder="https://twitch.tv/...">
+            </label>
+            <button type="submit">Save status</button>
+          </form>
+          <p class="muted small">Leave the status text blank to clear the custom
+            activity. Changes apply immediately.</p>
+          {env_note}
+        </div>
+        """
 
     def _webhook_card(self, request: web.Request, secret: str) -> str:
         """Webhook secret + the ready-to-paste Seerr webhook URL."""
@@ -1791,6 +1839,28 @@ class WebDashboard:
             await self.bot.plex.aclose()
             self.bot.plex = None
         raise web.HTTPFound("/settings?msg=" + _q("Plex disconnected."))
+
+    async def status_action(self, request: web.Request) -> web.Response:
+        data = await request.post()
+        rt = self.bot.runtime
+        if self.bot.config.bot_status_text is None:
+            rt.bot_status_text = str(data.get("bot_status_text", "")).strip()
+            await self.bot.store.set_setting("bot_status_text", rt.bot_status_text)
+        if self.bot.config.bot_status_type is None:
+            kind = str(data.get("bot_status_type", "watching")).strip().lower()
+            if kind in ("playing", "watching", "listening", "competing", "streaming"):
+                rt.bot_status_type = kind
+                await self.bot.store.set_setting("bot_status_type", kind)
+        if self.bot.config.bot_status_url is None:
+            rt.bot_status_url = str(data.get("bot_status_url", "")).strip()
+            await self.bot.store.set_setting("bot_status_url", rt.bot_status_url)
+        try:
+            await self.bot.apply_bot_status()
+        except (discord.HTTPException, ValueError) as exc:
+            raise web.HTTPFound(
+                "/settings?msg=" + _q(f"Status saved, but Discord rejected it: {exc}")
+            )
+        raise web.HTTPFound("/settings?msg=" + _q("Bot status saved."))
 
     async def settings_action(self, request: web.Request) -> web.Response:
         data = await request.post()

@@ -68,11 +68,20 @@ def test_confirm_view_disables_when_available():
     v = ConfirmView(None, "movie", _movie(STATUS_AVAILABLE), None)
     assert v.request.disabled
     assert v.request.label == "Already available"
+    assert v.notify.disabled
+
+
+def test_confirm_view_offers_notify_when_requested():
+    v = ConfirmView(None, "movie", _movie(STATUS_PROCESSING), None)
+    assert v.request.disabled
+    assert v.request.label == "Already requested"
+    assert not v.notify.disabled
 
 
 def test_confirm_view_enabled_when_not_available():
     v = ConfirmView(None, "movie", _movie(None), None)
     assert not v.request.disabled
+    assert v.notify.disabled
 
 
 def _tv():
@@ -110,19 +119,22 @@ def test_season_view_disabled_when_all_requested():
     v = SeasonSelectView(None, _tv(), details)
     assert v.request.disabled
     assert v.request.label == "All seasons requested"
+    assert not v.notify.disabled
 
 
 def test_season_view_skips_already_requested_season():
     details = TvDetails(3, "Show", [SeasonInfo(1, requested=True), SeasonInfo(2)])
     v = SeasonSelectView(None, _tv(), details)
 
-    v.selected = [1]  # already requested -> nothing new to do
+    v.selected = [1]  # already requested -> notify, nothing to request
     v.update_request_state()
     assert v.request.disabled
+    assert not v.notify.disabled
 
     v.selected = [2]  # not yet requested
     v.update_request_state()
     assert not v.request.disabled
+    assert v.notify.disabled
 
 
 def _season_select(view):
