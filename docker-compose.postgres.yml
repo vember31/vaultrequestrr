@@ -1,0 +1,35 @@
+# Example stateless deployment: the bot has no volume/PVC, all state lives in
+# PostgreSQL. Copy the Postgres credentials into a secret in production.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vaultrequestrr
+      POSTGRES_USER: vaultrequestrr
+      POSTGRES_PASSWORD: change-me
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vaultrequestrr -d vaultrequestrr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  vaultrequestrr:
+    build: .
+    container_name: vaultrequestrr
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://vaultrequestrr:change-me@postgres:5432/vaultrequestrr
+      # The dashboard is reachable on 5056. Set WEB_PASSWORD or
+      # WEB_AUTH_DISABLED=true in .env to enable it.
+    ports:
+      - "5056:5056"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres-data:

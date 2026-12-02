@@ -1,0 +1,97 @@
+# Minimal stateless deployment for VaultRequestrr.
+#
+# There is deliberately no PersistentVolumeClaim: all state is stored in the
+# PostgreSQL database referenced by DATABASE_URL. Point that at an operator-
+# managed Postgres (CloudNativePG, RDS, Neon, etc.) or add a Postgres manifest
+# of your choice.
+#
+# Build/push the image first (the included GitHub Actions workflow publishes
+# ghcr.io/<your-user>/vaultrequestrr). Then:
+#
+#   kubectl create secret generic vaultrequestrr \
+#     --from-literal=DISCORD_TOKEN='...' \
+#     --from-literal=SEERR_URL='http://seerr.media.svc:5055' \
+#     --from-literal=SEERR_API_KEY='...' \
+#     --from-literal=DATABASE_URL='postgresql://user:pass@postgres:5432/vaultrequestrr' \
+#     --from-literal=WEB_PASSWORD='change-me'
+#   kubectl apply -f deploy/kubernetes.yaml
+#
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vaultrequestrr
+  labels:
+    app.kubernetes.io/name: vaultrequestrr
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vaultrequestrr
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vaultrequestrr
+    spec:
+      containers:
+        - name: vaultrequestrr
+          image: ghcr.io/vember31/vaultrequestrr:latest
+          imagePullPolicy: Always
+          envFrom:
+            - secretRef:
+                name: vaultrequestrr
+          env:
+            # Optional: expose the dashboard without a login prompt. Prefer
+            # putting an authenticating proxy in front, or leave this out and
+            # set WEB_PASSWORD in the secret instead.
+            # - name: WEB_AUTH_DISABLED
+            #   value: "true"
+            - name: WEB_PORT
+              value: "5056"
+          ports:
+            - name: http
+              containerPort: 5056
+          readinessProbe:
+            httpGet:
+              path: /icon.png
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /icon.png
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vaultrequestrr
+  labels:
+    app.kubernetes.io/name: vaultrequestrr
+spec:
+  selector:
+    app.kubernetes.io/name: vaultrequestrr
+  ports:
+    - name: http
+      port: 5056
+      targetPort: http

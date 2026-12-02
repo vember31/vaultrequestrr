@@ -18,11 +18,15 @@ class FakeSeerr:
         self._created_status = created_status
         self.created = []
         self.overrides = []
+        self.updates = []
 
     async def get_quota(self, user_id):
         if self._quota_exc:
             raise self._quota_exc
         return self._quota
+
+    async def search(self, title, media_type):
+        return [SearchResult(media_type, 603, title, "1999", "x", None, None)]
 
     async def create_request(self, media_type, tmdb_id, *, user_id, seasons, **overrides):
         self.created.append((media_type, tmdb_id, user_id, seasons))
@@ -30,7 +34,13 @@ class FakeSeerr:
         out = {"id": 77}
         if self._created_status is not None:
             out["status"] = self._created_status
+        if seasons == "all":
+            out["seasons"] = [{"seasonNumber": 1}, {"seasonNumber": 2}]
         return out
+
+    async def update_request(self, request_id, **fields):
+        self.updates.append((request_id, fields))
+        return {"id": request_id}
 
 
 class FakeStore:
@@ -49,11 +59,26 @@ class FakeNotifications:
         self.pending.append((request_id, kw))
 
 
+class FakeChannel:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, **kw):
+        self.sent.append(kw)
+
+
 class FakeInteraction:
     def __init__(self):
         self.edits = []
         self.followups = []
+        self.channel = FakeChannel()
+        self.channel_id = 999
         self.user = SimpleNamespace(id=42, display_name="Neo")
+        self.response = SimpleNamespace(defer=self._defer)
+        self.defer_kwargs = []
+
+    async def _defer(self, **kw):
+        self.defer_kwargs.append(kw)
 
     async def edit_original_response(self, **kw):
         self.edits.append(kw)
@@ -75,6 +100,40 @@ def _cog(seerr, store, notifications=None, anime_routing=None):
 
     bot = SimpleNamespace(
         seerr=seerr, store=store, notifications=notifications, anime_routing=_routing
+    )
+    return RequestCog(bot)
+
+
+def _public_cog(
+    seerr,
+    store,
+    notifications=None,
+    *,
+    public=True,
+    public_flow=True,
+    requests_channel=None,
+    approvals_channel=None,
+    anime_routing=None,
+):
+    async def _routing(media_type):
+        return anime_routing.get(media_type) if anime_routing else None
+
+    async def _requests_channel():
+        return requests_channel
+
+    async def _approvals_channel():
+        return approvals_channel
+
+    bot = SimpleNamespace(
+        seerr=seerr,
+        store=store,
+        notifications=notifications or FakeNotifications(),
+        anime_routing=_routing,
+        runtime=SimpleNamespace(
+            public_requests=public, public_request_flow=public_flow
+        ),
+        requests_channel_id=_requests_channel,
+        approvals_channel_id=_approvals_channel,
     )
     return RequestCog(bot)
 
@@ -169,3 +228,82 @@ async def test_submit_anime_unconfigured_falls_back_to_default_routing():
 
     assert seerr.created == [("movie", 603, 7, None)]
     assert seerr.overrides == [{}]
+
+
+@pytest.mark.asyncio
+async def test_submit_posts_public_request_announcement_when_flow_is_ephemeral():
+    seerr = FakeSeerr(quota=_quota(3), created_status=2)  # approved
+    cog = _public_cog(seerr, FakeStore(), public_flow=False)
+    inter = FakeInteraction()
+
+    await cog._submit(inter, "movie", _result(), None, user_id=7)
+
+    assert len(inter.channel.sent) == 1
+    embeds = inter.channel.sent[0]["embeds"]
+    assert embeds[-1].fields  # has requester/type/status fields
+
+
+@pytest.mark.asyncio
+async def test_submit_public_flow_does_not_post_duplicate_announcement():
+    seerr = FakeSeerr(quota=_quota(3), created_status=2)  # approved
+    cog = _public_cog(seerr, FakeStore(), public_flow=True)
+    inter = FakeInteraction()
+
+    await cog._submit(inter, "movie", _result(), None, user_id=7)
+
+    # The request confirmation itself is public in this channel.
+    assert inter.channel.sent == []
+
+
+@pytest.mark.asyncio
+async def test_submit_does_not_duplicate_pending_card_in_approvals_channel():
+    seerr = FakeSeerr(quota=_quota(3), created_status=1)  # pending
+    cog = _public_cog(
+        seerr,
+        FakeStore(),
+        public_flow=False,
+        approvals_channel=999,
+        anime_routing=None,
+    )
+    inter = FakeInteraction()
+
+    await cog._submit(inter, "movie", _result(), None, user_id=7)
+
+    # The approvals card is already the public announcement in this channel.
+    assert inter.channel.sent == []
+
+
+@pytest.mark.asyncio
+async def test_submit_applies_anime_routing_to_pending_request():
+    seerr = FakeSeerr(quota=_quota(3), created_status=1)  # pending
+    cog = _public_cog(seerr, FakeStore(), anime_routing={"tv": {"server_id": 2}})
+    inter = FakeInteraction()
+    result = SearchResult("tv", 1399, "Naruto", "2002", "x", None, None)
+
+    await cog._submit(inter, "tv", result, "all", user_id=7, anime=True)
+
+    assert seerr.updates == [(77, {"seasons": [1, 2], "server_id": 2})]
+
+
+@pytest.mark.asyncio
+async def test_search_flow_is_public_when_enabled():
+    seerr = FakeSeerr(quota=_quota(3))
+    cog = _public_cog(seerr, FakeStore(), public_flow=True)
+    inter = FakeInteraction()
+
+    await cog._run_search(inter, "movie", "The Matrix")
+
+    assert inter.defer_kwargs == [{"ephemeral": False, "thinking": True}]
+    assert inter.followups and inter.followups[0][1]["ephemeral"] is False
+
+
+@pytest.mark.asyncio
+async def test_search_flow_stays_ephemeral_when_public_flow_off():
+    seerr = FakeSeerr(quota=_quota(3))
+    cog = _public_cog(seerr, FakeStore(), public_flow=False)
+    inter = FakeInteraction()
+
+    await cog._run_search(inter, "movie", "The Matrix")
+
+    assert inter.defer_kwargs == [{"ephemeral": True, "thinking": True}]
+    assert inter.followups and inter.followups[0][1]["ephemeral"] is True

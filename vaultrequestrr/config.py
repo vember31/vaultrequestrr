@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 
@@ -12,6 +13,13 @@ load_dotenv()
 def _bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _optional_bool(value: str | None) -> bool | None:
+    """Tri-state env flag: unset/blank means "leave it to the dashboard"."""
+    if value is None or not value.strip():
+        return None
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -28,6 +36,8 @@ class Config:
     require_linking: bool
     default_seerr_user_id: int | None
     database_path: str
+    # PostgreSQL DSN (postgresql://...). When set, DATABASE_PATH is ignored.
+    database_url: str | None
     log_level: str
     # Notifications
     poll_interval_seconds: int
@@ -40,12 +50,50 @@ class Config:
     # Web dashboard
     web_port: int
     web_password: str
+    # Start the dashboard without a login gate. Only for private networks or
+    # when authentication is handled by a reverse proxy / SSO in front.
+    web_auth_disabled: bool
     # Shared secret for the inbound Seerr webhook; empty disables the endpoint.
     webhook_secret: str
     # Approval workflow: admins who can approve/decline + get notified, and an
     # optional channel to post pending requests to. Both overridable via the dashboard.
     admin_discord_ids: tuple[int, ...]
     approvals_channel_id: int | None
+    # Public request announcements. A channel id makes them go to that channel;
+    # leave blank to post in the channel where the command was used.
+    public_requests: bool | None
+    public_request_flow: bool | None
+    requests_channel_id: int | None
+    # Issue notifications (dashboard-only until now).
+    issue_notify_discord_ids: tuple[int, ...]
+    issues_channel_id: int | None
+    # Behaviour that used to be dashboard-only.
+    allow_all_seasons: bool | None
+    display_timezone: str | None
+    # Slash-command availability / permissions.
+    enable_anime_command: bool
+    invite_admins_only: bool
+    # Plex invites (dashboard-only until now). None means "use the dashboard".
+    plex_token: str | None
+    plex_machine_id: str | None
+    plex_server_name: str | None
+    plex_invites_enabled: bool | None
+    plex_invite_limit: int | None
+    plex_shared_libraries: str | None
+    # Radarr/Sonarr connections (dashboard-only until now). Env-defined
+    # instances are upserted at startup with stable ids (env-radarr, etc.).
+    radarr_url: str | None
+    radarr_api_key: str | None
+    radarr_label: str | None
+    radarr_4k_url: str | None
+    radarr_4k_api_key: str | None
+    radarr_4k_label: str | None
+    sonarr_url: str | None
+    sonarr_api_key: str | None
+    sonarr_label: str | None
+    sonarr_4k_url: str | None
+    sonarr_4k_api_key: str | None
+    sonarr_4k_label: str | None
     # Anime routing: the Seerr Sonarr/Radarr instance ids /anime requests target,
     # plus optional profile/root-folder overrides. All overridable via the dashboard.
     # A server id being set is what enables the /anime command for that media type.
@@ -76,6 +124,23 @@ class Config:
                 "Missing required environment variables: " + ", ".join(missing)
             )
 
+        database_url = os.getenv("DATABASE_URL", "").strip() or None
+        if database_url and not database_url.startswith(
+            ("postgres://", "postgresql://", "postgresql+psycopg://", "sqlite://")
+        ):
+            raise ConfigError(
+                "DATABASE_URL must start with postgresql:// (or sqlite:// for SQLite)"
+            )
+
+        display_timezone = _optional_str(os.getenv("DISPLAY_TIMEZONE"))
+        if display_timezone is not None:
+            try:
+                ZoneInfo(display_timezone)
+            except (ZoneInfoNotFoundError, KeyError) as exc:
+                raise ConfigError(
+                    f"Unknown DISPLAY_TIMEZONE {display_timezone!r}"
+                ) from exc
+
         return cls(
             discord_token=discord_token,
             discord_guild_id=_optional_int(os.getenv("DISCORD_GUILD_ID")),
@@ -84,6 +149,7 @@ class Config:
             require_linking=_bool(os.getenv("REQUIRE_LINKING"), default=True),
             default_seerr_user_id=_optional_int(os.getenv("DEFAULT_SEERR_USER_ID")),
             database_path=os.getenv("DATABASE_PATH", "data/vaultrequestrr.sqlite3").strip(),
+            database_url=database_url,
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
             poll_interval_seconds=_optional_int(os.getenv("POLL_INTERVAL_SECONDS")) or 600,
             notify_on_available=_bool(os.getenv("NOTIFY_ON_AVAILABLE"), default=True),
@@ -96,9 +162,45 @@ class Config:
             ),
             web_port=_optional_int(os.getenv("WEB_PORT")) or 5056,
             web_password=os.getenv("WEB_PASSWORD", "").strip(),
+            web_auth_disabled=_bool(os.getenv("WEB_AUTH_DISABLED"), default=False),
             webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip(),
             admin_discord_ids=_int_list(os.getenv("ADMIN_DISCORD_IDS")),
             approvals_channel_id=_optional_int(os.getenv("APPROVALS_CHANNEL_ID")),
+            public_requests=_optional_bool(os.getenv("PUBLIC_REQUESTS")),
+            public_request_flow=_optional_bool(os.getenv("PUBLIC_REQUEST_FLOW")),
+            requests_channel_id=_optional_int(os.getenv("REQUESTS_CHANNEL_ID")),
+            issue_notify_discord_ids=_int_list(
+                os.getenv("ISSUE_NOTIFY_DISCORD_IDS")
+            ),
+            issues_channel_id=_optional_int(os.getenv("ISSUES_CHANNEL_ID")),
+            allow_all_seasons=_optional_bool(os.getenv("ALLOW_ALL_SEASONS")),
+            display_timezone=display_timezone,
+            # This fork defaults /anime off; set ENABLE_ANIME_COMMAND=true to
+            # restore it.
+            enable_anime_command=_bool(
+                os.getenv("ENABLE_ANIME_COMMAND"), default=False
+            ),
+            invite_admins_only=_bool(
+                os.getenv("INVITE_ADMINS_ONLY"), default=True
+            ),
+            plex_token=_optional_str(os.getenv("PLEX_TOKEN")),
+            plex_machine_id=_optional_str(os.getenv("PLEX_MACHINE_ID")),
+            plex_server_name=_optional_str(os.getenv("PLEX_SERVER_NAME")),
+            plex_invites_enabled=_optional_bool(os.getenv("PLEX_INVITES_ENABLED")),
+            plex_invite_limit=_optional_int(os.getenv("PLEX_INVITE_LIMIT")),
+            plex_shared_libraries=_optional_str(os.getenv("PLEX_SHARED_LIBRARIES")),
+            radarr_url=_optional_str(os.getenv("RADARR_URL")),
+            radarr_api_key=_optional_str(os.getenv("RADARR_API_KEY")),
+            radarr_label=_optional_str(os.getenv("RADARR_LABEL")),
+            radarr_4k_url=_optional_str(os.getenv("RADARR_4K_URL")),
+            radarr_4k_api_key=_optional_str(os.getenv("RADARR_4K_API_KEY")),
+            radarr_4k_label=_optional_str(os.getenv("RADARR_4K_LABEL")),
+            sonarr_url=_optional_str(os.getenv("SONARR_URL")),
+            sonarr_api_key=_optional_str(os.getenv("SONARR_API_KEY")),
+            sonarr_label=_optional_str(os.getenv("SONARR_LABEL")),
+            sonarr_4k_url=_optional_str(os.getenv("SONARR_4K_URL")),
+            sonarr_4k_api_key=_optional_str(os.getenv("SONARR_4K_API_KEY")),
+            sonarr_4k_label=_optional_str(os.getenv("SONARR_4K_LABEL")),
             anime_sonarr_server_id=_optional_int(os.getenv("ANIME_SONARR_SERVER_ID")),
             anime_sonarr_profile_id=_optional_int(os.getenv("ANIME_SONARR_PROFILE_ID")),
             anime_sonarr_root_folder=_optional_str(os.getenv("ANIME_SONARR_ROOT_FOLDER")),

@@ -16,6 +16,31 @@ quotas/limits are respected.
 📖 **Full documentation lives on the [wiki](https://github.com/vancityactivist/vaultrequestrr/wiki)** —
 setup guides, the full configuration reference, feature deep-dives, and troubleshooting.
 
+## Changes in this fork
+
+- **Seerr permissions are actually enforced.** Requests are created with Seerr's
+  `X-API-User` header, so Seerr evaluates the linked user's permissions instead
+  of treating every API request as the owner. Users without Auto-Approve now
+  land in the approval queue; the bot's Approve/Decline workflow works as
+  intended. Anime routing overrides are applied to pending requests with the
+  admin key when the linked user lacks `Request Advanced`.
+- **Public requests.** `PUBLIC_REQUEST_FLOW=true` makes the slash-command
+  search results, season picker and confirmation visible in the channel instead
+  of ephemeral. `PUBLIC_REQUESTS` additionally posts a separate announcement
+  card for every request (pending or auto-approved) to `REQUESTS_CHANNEL_ID`,
+  or to the channel where the command was used.
+- **PostgreSQL storage.** Set `DATABASE_URL=postgresql://...` to run without a
+  PVC. SQLite remains the default when `DATABASE_URL` is blank.
+- **Env vars for previously dashboard-only settings.** Plex, issue notification,
+  Radarr/Sonarr, time zone, “All seasons”, and the new public-request settings
+  can all be defined from environment variables.
+- **Command controls.** `ENABLE_ANIME_COMMAND=false` removes `/anime` from the
+  Discord command tree. `/invite` is admin/approver-only by default; set
+  `INVITE_ADMINS_ONLY=false` to allow any linked user.
+- **Optional unauthenticated dashboard.** `WEB_AUTH_DISABLED=true` starts the
+  dashboard with no login gate. Only use it behind an authenticating proxy/SSO
+  or on a trusted network.
+
 ## Why this exists
 
 Tools like [requestrr](https://github.com/thomst08/requestrr) attribute a
@@ -38,6 +63,11 @@ user.
   results and the season picker ([Requests and Approvals](https://github.com/vancityactivist/vaultrequestrr/wiki/Requests-and-Approvals))
 - **Approval workflow** — pending requests DM the admins with persistent
   Approve/Decline buttons, plus `/pending` and a dashboard queue
+- **Public request flow** — optionally make the search, season picker and
+  confirmation public, and/or announce every request in a channel (pending or
+  auto-approved)
+- **PostgreSQL or SQLite** — choose a stateless PostgreSQL deployment or the
+  original single-file SQLite store
 - **Issue reporting with automated re-grab** — users report bad video/audio/subtitles;
   one button blocklists the bad release, grabs a replacement, and watches it through
   import ([Issue Reporting and Re-grab](https://github.com/vancityactivist/vaultrequestrr/wiki/Issue-Reporting-and-Re-grab))
@@ -56,9 +86,9 @@ user.
 | --- | --- |
 | `/movie <title>` | Search for and request a movie |
 | `/tv <title>` | Search for and request a TV show (with season selection) |
-| `/anime <title>` | Search anime and route it to the anime library (when configured) |
+| `/anime <title>` | Search anime and route it to the anime library (disabled by default in this fork; set `ENABLE_ANIME_COMMAND=true`) |
 | `/issue <title>` | Report a Video/Audio/Subtitle/Other problem with media on the server |
-| `/invite` | Invite a friend to Plex by email (linked users; admin-enabled) |
+| `/invite` | Invite a friend to Plex by email (admins/approvers by default; `INVITE_ADMINS_ONLY=false` allows any linked user) |
 | `/quota` | Show your remaining request quota and when it resets |
 | `/myrequests` | List your recent requests and their current status |
 | `/pending` | (Admin) Review, approve, and decline requests awaiting approval |
@@ -80,7 +110,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Or run the published image directly:
+Or run the published image directly with PostgreSQL (no volume):
 
 ```bash
 docker run -d --name vaultrequestrr --restart unless-stopped \
@@ -88,16 +118,50 @@ docker run -d --name vaultrequestrr --restart unless-stopped \
   -e SEERR_URL=http://10.10.0.10:5055 \
   -e SEERR_API_KEY=... \
   -e DISCORD_GUILD_ID=... \
-  -v /path/to/data:/data \
-  ghcr.io/vancityactivist/vaultrequestrr:latest
+  -e DATABASE_URL=postgresql://user:pass@postgres:5432/vaultrequestrr \
+  -p 5056:5056 \
+  ghcr.io/vember31/vaultrequestrr:latest
 ```
 
-Set `WEB_PASSWORD` (and publish port `5056`) to enable the admin dashboard.
+For SQLite instead, drop `DATABASE_URL` and mount a volume at `/data`:
+
+```bash
+docker run -d --name vaultrequestrr --restart unless-stopped \
+  -e DISCORD_TOKEN=... \
+  -e SEERR_URL=http://10.10.0.10:5055 \
+  -e SEERR_API_KEY=... \
+  -e DATABASE_PATH=/data/vaultrequestrr.sqlite3 \
+  -v /path/to/data:/data \
+  ghcr.io/vember31/vaultrequestrr:latest
+```
+
+Set `WEB_PASSWORD` to enable the password-protected dashboard, or
+`WEB_AUTH_DISABLED=true` to serve it without a login prompt. Publishing port
+`5056` is only needed if you want the dashboard.
 
 More options — bare Python and a ready-made **Unraid template** — are on the
 [Installation](https://github.com/vancityactivist/vaultrequestrr/wiki/Installation) page,
-and every environment variable is documented in the
+and every environment variable is documented in `.env.example` and the
 [Configuration reference](https://github.com/vancityactivist/vaultrequestrr/wiki/Configuration).
+
+## Storage and stateless deployments
+
+- **PostgreSQL (recommended for Kubernetes/Helm):** set `DATABASE_URL` to a
+  `postgresql://` DSN. The bot keeps no local state, so it needs no PVC. See
+  `docker-compose.postgres.yml` and `deploy/kubernetes.yaml`.
+- **SQLite:** leave `DATABASE_URL` blank. The database lives at `DATABASE_PATH`
+  (default `data/vaultrequestrr.sqlite3`, or `/data/...` in the Docker image).
+  Mount a volume if you need it to survive restarts.
+- With PostgreSQL, one bot replica is still recommended: the Discord gateway and
+  poller are not designed to run as an active/active pair.
+
+## Web dashboard authentication
+
+- Set `WEB_PASSWORD` for the built-in single-password login.
+- Set `WEB_AUTH_DISABLED=true` to disable authentication entirely (useful when
+  an ingress, reverse proxy, or SSO already protects the dashboard). **Anyone
+  who can reach the port can control the bot in this mode.**
+- If both are set, authentication is disabled.
 
 ## Development
 

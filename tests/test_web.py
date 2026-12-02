@@ -95,10 +95,26 @@ class FakeBot:
         self.arr = ArrManager(self)
         self.config = SimpleNamespace(
             web_password="secret",
+            web_auth_disabled=False,
             web_port=5056,
             seerr_url="http://seerr:5055",
             seerr_api_key="envkey",
             webhook_secret="hook-secret",
+            admin_discord_ids=(),
+            approvals_channel_id=None,
+            issue_notify_discord_ids=(),
+            issues_channel_id=None,
+            public_requests=None,
+            public_request_flow=None,
+            requests_channel_id=None,
+            allow_all_seasons=None,
+            display_timezone=None,
+            plex_token=None,
+            plex_machine_id=None,
+            plex_server_name=None,
+            plex_invites_enabled=None,
+            plex_invite_limit=None,
+            plex_shared_libraries=None,
             anime_sonarr_server_id=None,
             anime_sonarr_profile_id=None,
             anime_sonarr_root_folder=None,
@@ -116,6 +132,8 @@ class FakeBot:
             display_timezone="UTC",
             allow_all_seasons=True,
             track_external_requests=True,
+            public_requests=True,
+            public_request_flow=True,
         )
         self.applied = None
         self.plex = None
@@ -145,6 +163,46 @@ class FakeBot:
         if stored is not None:
             return int(stored) if stored.strip().isdigit() else None
         return getattr(self.config, "approvals_channel_id", None)
+
+    async def requests_channel_id(self):
+        if self.config.requests_channel_id is not None:
+            return self.config.requests_channel_id
+        stored = await self.store.get_setting("requests_channel_id")
+        if stored is not None:
+            return int(stored) if stored.strip().isdigit() else None
+        return None
+
+    async def plex_token(self):
+        return self.config.plex_token or await self.store.get_setting("plex_token")
+
+    async def plex_machine_id(self):
+        return self.config.plex_machine_id or await self.store.get_setting(
+            "plex_machine_id"
+        )
+
+    async def plex_server_name(self):
+        return self.config.plex_server_name or await self.store.get_setting(
+            "plex_server_name"
+        )
+
+    async def plex_invites_enabled(self):
+        if self.config.plex_invites_enabled is not None:
+            return self.config.plex_invites_enabled
+        return (await self.store.get_setting("plex_invites_enabled")) == "1"
+
+    async def plex_invite_limit(self):
+        if self.config.plex_invite_limit is not None:
+            return self.config.plex_invite_limit
+        raw = await self.store.get_setting("plex_invite_limit")
+        try:
+            return int(raw) if raw is not None else 3
+        except ValueError:
+            return 3
+
+    async def plex_shared_libraries(self):
+        if self.config.plex_shared_libraries is not None:
+            return self.config.plex_shared_libraries
+        return await self.store.get_setting("plex_shared_libraries") or ""
 
     async def _anime_setting(self, key, env_default):
         stored = await self.store.get_setting(key)
@@ -1105,3 +1163,38 @@ async def test_issue_notification_settings_save_and_render(client):
     body = await (await cli.get("/settings")).text()
     assert "Issue notifications" in body
     assert 'value="111,222"' in body  # pre-filled from the raw stored value
+
+
+@pytest.mark.asyncio
+async def test_web_auth_disabled_skips_login(client):
+    cli, _store, dash = client
+    dash.bot.config.web_auth_disabled = True
+    resp = await cli.get("/", allow_redirects=False)
+    assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_public_request_settings_save_and_render(client):
+    cli, store, dash = client
+    await cli.post("/login", data={"password": "secret"})
+
+    await cli.post(
+        "/settings",
+        data={
+            "public_requests": "on",
+            "public_request_flow": "on",
+            "requests_channel_id": "777",
+            "log_level": "INFO",
+            "display_timezone": "UTC",
+        },
+        allow_redirects=False,
+    )
+    assert await store.get_setting("public_requests") == "1"
+    assert await store.get_setting("public_request_flow") == "1"
+    assert await store.get_setting("requests_channel_id") == "777"
+    assert dash.bot.runtime.public_requests is True
+    assert dash.bot.runtime.public_request_flow is True
+
+    body = await (await cli.get("/settings")).text()
+    assert "Public requests channel ID" in body
+    assert 'value="777"' in body

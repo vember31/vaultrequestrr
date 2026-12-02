@@ -28,7 +28,9 @@ class VaultRequestrr(commands.Bot):
         self.runtime = RuntimeSettings.from_config(config)
         self._seerr_url = config.seerr_url
         self.seerr = SeerrClient(config.seerr_url, config.seerr_api_key)
-        self.store = LinkStore(config.database_path)
+        self.store = LinkStore(
+            config.database_path, database_url=config.database_url
+        )
         self.linker = AccountLinker(self.seerr, self.store)
         self.arr = ArrManager(self)
         self.notifications = NotificationService(self)
@@ -71,12 +73,27 @@ class VaultRequestrr(commands.Bot):
             return int(stored) if stored.strip().isdigit() else None
         return self.config.approvals_channel_id
 
+    async def requests_channel_id(self) -> int | None:
+        """Channel for public request announcements.
+
+        An explicitly-set env var wins; otherwise the dashboard value is used.
+        ``None`` means "post in the channel where the command was used".
+        """
+        if self.config.requests_channel_id is not None:
+            return self.config.requests_channel_id
+        stored = await self.store.get_setting("requests_channel_id")
+        if stored is not None:
+            return int(stored) if stored.strip().isdigit() else None
+        return None
+
     async def issue_notify_ids(self) -> set[int]:
         """Discord ids that are DM'd about new issues and may act on them.
 
-        Blank/unset falls back to the approval admins, so issues notify the same
-        people as requests until an issue-specific list is configured.
+        Env-defined ids win; otherwise the dashboard value is used, falling
+        back to the approval admins.
         """
+        if self.config.issue_notify_discord_ids:
+            return set(self.config.issue_notify_discord_ids)
         stored = await self.store.get_setting("issue_notify_discord_ids")
         if stored and stored.strip():
             return {int(p) for p in stored.split(",") if p.strip().isdigit()}
@@ -86,11 +103,116 @@ class VaultRequestrr(commands.Bot):
         return int(discord_id) in await self.issue_notify_ids()
 
     async def issues_channel_id(self) -> int | None:
-        """Channel to post issue cards to; blank/unset falls back to the approvals channel."""
+        """Channel to post issue cards to.
+
+        An explicitly-set env var wins; otherwise the dashboard value is used,
+        falling back to the approvals channel.
+        """
+        if self.config.issues_channel_id is not None:
+            return self.config.issues_channel_id
         stored = await self.store.get_setting("issues_channel_id")
         if stored and stored.strip().isdigit():
             return int(stored)
         return await self.approvals_channel_id()
+
+    # -- Plex settings (env wins when explicitly set) -----------------------
+
+    async def plex_token(self) -> str | None:
+        return self.config.plex_token or await self.store.get_setting("plex_token")
+
+    async def plex_machine_id(self) -> str | None:
+        return self.config.plex_machine_id or await self.store.get_setting(
+            "plex_machine_id"
+        )
+
+    async def plex_server_name(self) -> str | None:
+        return self.config.plex_server_name or await self.store.get_setting(
+            "plex_server_name"
+        )
+
+    async def plex_invites_enabled(self) -> bool:
+        if self.config.plex_invites_enabled is not None:
+            return self.config.plex_invites_enabled
+        return (await self.store.get_setting("plex_invites_enabled")) == "1"
+
+    async def plex_invite_limit(self) -> int:
+        if self.config.plex_invite_limit is not None:
+            return self.config.plex_invite_limit
+        raw = await self.store.get_setting("plex_invite_limit")
+        try:
+            return int(raw) if raw is not None else 3
+        except ValueError:
+            return 3
+
+    async def plex_shared_libraries(self) -> str:
+        if self.config.plex_shared_libraries is not None:
+            return self.config.plex_shared_libraries
+        return await self.store.get_setting("plex_shared_libraries") or ""
+
+    # -- env-defined Radarr/Sonarr connections -----------------------------
+
+    async def seed_env_arr_instances(self) -> None:
+        """Upsert env-defined arr connections with stable ids.
+
+        Dashboard-added instances are kept; env-defined ones are refreshed on
+        every start so a GitOps/Helm deployment doesn't depend on the UI.
+        """
+        configs = [
+            (
+                "env-radarr",
+                "radarr",
+                self.config.radarr_label or "Radarr",
+                self.config.radarr_url,
+                self.config.radarr_api_key,
+                False,
+                True,
+            ),
+            (
+                "env-radarr-4k",
+                "radarr",
+                self.config.radarr_4k_label or "Radarr 4K",
+                self.config.radarr_4k_url,
+                self.config.radarr_4k_api_key,
+                True,
+                not (self.config.radarr_url and self.config.radarr_api_key),
+            ),
+            (
+                "env-sonarr",
+                "sonarr",
+                self.config.sonarr_label or "Sonarr",
+                self.config.sonarr_url,
+                self.config.sonarr_api_key,
+                False,
+                True,
+            ),
+            (
+                "env-sonarr-4k",
+                "sonarr",
+                self.config.sonarr_4k_label or "Sonarr 4K",
+                self.config.sonarr_4k_url,
+                self.config.sonarr_4k_api_key,
+                True,
+                not (self.config.sonarr_url and self.config.sonarr_api_key),
+            ),
+        ]
+        for instance_id, kind, label, url, api_key, is_4k, is_default in configs:
+            if not url and not api_key:
+                continue
+            if not url or not api_key:
+                logger.warning(
+                    "Ignoring incomplete %s env connection (both URL and API key required)",
+                    label,
+                )
+                continue
+            await self.store.upsert_arr_instance(
+                instance_id,
+                kind=kind,
+                label=label,
+                base_url=url,
+                api_key=api_key,
+                is_4k=is_4k,
+                is_default=is_default,
+            )
 
     async def _anime_setting(self, key: str, env_default: int | str | None) -> int | str | None:
         """Resolve one anime-routing value: dashboard-set wins, env is the default.
@@ -165,6 +287,8 @@ class VaultRequestrr(commands.Bot):
 
     async def setup_hook(self) -> None:
         await self.store.connect()
+        logger.info("Storage backend: %s", self.store.backend_name)
+        await self.seed_env_arr_instances()
 
         # Register persistent admin buttons so they keep working across restarts
         # (an admin may act on a pending request or issue hours later).
@@ -187,27 +311,45 @@ class VaultRequestrr(commands.Bot):
         except SeerrError as exc:
             logger.warning("Could not verify Seerr connection: %s", exc)
 
-        # Restore display timezone preference.
-        tz = await self.store.get_setting("display_timezone")
-        if tz:
-            self.runtime.display_timezone = tz
+        # Restore dashboard-persisted settings. An explicitly-set env var wins
+        # for the settings that used to be dashboard-only.
+        if self.config.display_timezone is None:
+            tz = await self.store.get_setting("display_timezone")
+            if tz:
+                self.runtime.display_timezone = tz
 
-        # Restore the "All seasons" picker toggle.
-        allow_all = await self.store.get_setting("allow_all_seasons")
-        if allow_all is not None:
-            self.runtime.allow_all_seasons = allow_all != "0"
+        if self.config.allow_all_seasons is None:
+            allow_all = await self.store.get_setting("allow_all_seasons")
+            if allow_all is not None:
+                self.runtime.allow_all_seasons = allow_all != "0"
+
+        if self.config.public_requests is None:
+            public = await self.store.get_setting("public_requests")
+            if public is not None:
+                self.runtime.public_requests = public != "0"
+
+        if self.config.public_request_flow is None:
+            flow = await self.store.get_setting("public_request_flow")
+            if flow is not None:
+                self.runtime.public_request_flow = flow != "0"
 
         # Restore the web-UI request tracking toggle.
         track_external = await self.store.get_setting("track_external_requests")
         if track_external is not None:
             self.runtime.track_external_requests = track_external != "0"
 
-        # Restore the Plex connection (web-UI configured, no env fallback).
-        plex_token = await self.store.get_setting("plex_token")
-        plex_machine_id = await self.store.get_setting("plex_machine_id")
+        # Plex connection: env credentials win when provided; otherwise use
+        # the dashboard-stored connection.
+        plex_token = await self.plex_token()
+        plex_machine_id = await self.plex_machine_id()
         if plex_token and plex_machine_id:
             await self.apply_plex_connection(plex_token, plex_machine_id)
             logger.info("Plex invites enabled (server %s)", plex_machine_id)
+        elif plex_token or plex_machine_id:
+            logger.warning(
+                "Plex is partially configured: set both PLEX_TOKEN and "
+                "PLEX_MACHINE_ID (or connect it in the dashboard)"
+            )
 
         # Import here to avoid a circular import at module load.
         from .cogs.invites import InviteCog
@@ -217,6 +359,13 @@ class VaultRequestrr(commands.Bot):
         await self.add_cog(RequestCog(self))
         await self.add_cog(IssueCog(self))
         await self.add_cog(InviteCog(self))
+
+        if not self.config.enable_anime_command:
+            # Remove it before the tree is copied/synced so Discord drops the
+            # command for clients that had it from a previous deployment.
+            if self.tree.get_command("anime") is not None:
+                self.tree.remove_command("anime")
+            logger.info("/anime disabled (ENABLE_ANIME_COMMAND=false)")
 
         if self.config.discord_guild_id:
             guild = discord.Object(id=self.config.discord_guild_id)
@@ -235,11 +384,23 @@ class VaultRequestrr(commands.Bot):
                 self.config.poll_interval_seconds,
             )
 
-        if self.config.web_password:
+        if self.config.web_password or self.config.web_auth_disabled:
             await self.web.start()
-            logger.info("Admin dashboard listening on port %d", self.config.web_port)
+            logger.info(
+                "Admin dashboard listening on port %d%s",
+                self.config.web_port,
+                " (authentication disabled)" if self.config.web_auth_disabled else "",
+            )
+            if self.config.web_auth_disabled and not self.config.web_password:
+                logger.warning(
+                    "WEB_AUTH_DISABLED is set: anyone who can reach port %d can "
+                    "control the bot. Use a trusted network or an authenticating proxy.",
+                    self.config.web_port,
+                )
         else:
-            logger.info("Admin dashboard disabled (set WEB_PASSWORD to enable)")
+            logger.info(
+                "Admin dashboard disabled (set WEB_PASSWORD or WEB_AUTH_DISABLED to enable)"
+            )
 
     async def on_ready(self) -> None:
         logger.info("Logged in as %s (id=%s)", self.user, getattr(self.user, "id", "?"))

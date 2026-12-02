@@ -1,3 +1,7 @@
+import os
+import uuid
+from urllib.parse import quote
+
 import pytest
 
 from vaultrequestrr.store import LinkStore
@@ -368,3 +372,60 @@ async def test_migration_adds_source_column_to_old_db(tmp_path):
         assert (await s.get_tracked(10)).source == "seerr"
     finally:
         await s.close()
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_POSTGRES_URL"),
+    reason="set TEST_POSTGRES_URL to run the PostgreSQL integration test",
+)
+@pytest.mark.asyncio
+async def test_postgres_backend_roundtrip():
+    psycopg = pytest.importorskip("psycopg")
+
+    base = os.environ["TEST_POSTGRES_URL"]
+    schema = f"vr_test_{uuid.uuid4().hex}"
+    admin = await psycopg.AsyncConnection.connect(base, autocommit=True)
+    await admin.execute(f'CREATE SCHEMA "{schema}"')
+    sep = "&" if "?" in base else "?"
+    dsn = f"{base}{sep}options={quote(f'-csearch_path={schema}', safe='')}"
+
+    store = LinkStore("ignored.sqlite3", database_url=dsn)
+    try:
+        await store.connect()
+        assert store.is_postgres
+
+        await store.save("123", 7, "plexuser", "p@example.com")
+        link = await store.get("123")
+        assert link is not None and link.seerr_user_id == 7
+        assert (await store.get_by_seerr_user(7)).discord_id == "123"
+
+        await store.set_setting("seerr_url", "http://seerr:5055")
+        assert await store.get_setting("seerr_url") == "http://seerr:5055"
+
+        await store.add_tracked_request(1, "123", "movie", 603, "Matrix", None)
+        tracked = await store.get_tracked(1)
+        assert tracked is not None and tracked.title == "Matrix"
+        await store.mark_tracked(1, notified_available=True)
+        assert await store.pending_tracked() == []
+
+        await store.add_tracked_issue(5, "123", "movie", 603, "Matrix", 1, "bad", 1, 2, 3)
+        issue = await store.get_tracked_issue(5)
+        assert issue is not None and issue.problem_season == 2
+
+        await store.upsert_arr_instance(
+            "env-radarr",
+            kind="radarr",
+            label="Radarr",
+            base_url="http://radarr:7878",
+            api_key="key",
+            is_default=True,
+        )
+        instance = await store.get_arr_instance("env-radarr")
+        assert instance is not None and instance.is_default
+
+        await store.add_invite("123", "friend@example.com", "sent")
+        assert await store.count_invites("123") == 1
+    finally:
+        await store.close()
+        await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await admin.close()

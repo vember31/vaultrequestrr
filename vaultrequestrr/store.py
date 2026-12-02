@@ -1,9 +1,11 @@
-"""Persistent Discord<->Seerr account link storage (SQLite via aiosqlite)."""
+"""Persistent Discord<->Seerr storage, backed by SQLite or PostgreSQL."""
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any, Sequence
 
 import aiosqlite
 
@@ -180,11 +182,18 @@ class ArrInstance:
     is_default: bool
     created_at: str
 
+class _SQLiteBackend:
+    """Thin async adapter around aiosqlite using the same query placeholders."""
 
-class LinkStore:
-    def __init__(self, database_path: str) -> None:
-        self._path = database_path
+    def __init__(self, path: str) -> None:
+        self._path = path
         self._db: aiosqlite.Connection | None = None
+
+    @property
+    def db(self) -> aiosqlite.Connection:
+        if self._db is None:
+            raise RuntimeError("SQLite backend is not connected")
+        return self._db
 
     async def connect(self) -> None:
         directory = os.path.dirname(self._path)
@@ -192,37 +201,191 @@ class LinkStore:
             os.makedirs(directory, exist_ok=True)
         self._db = await aiosqlite.connect(self._path)
         self._db.row_factory = aiosqlite.Row
-        await self._db.executescript(_SCHEMA)
-        await self._apply_migrations()
-        await self._db.commit()
 
-    async def _apply_migrations(self) -> None:
-        """Add columns introduced after a table first shipped (idempotent)."""
-        for table, columns in _MIGRATIONS.items():
-            async with self._db.execute(f"PRAGMA table_info({table})") as cursor:
-                existing = {row["name"] for row in await cursor.fetchall()}
-            for name, decl in columns.items():
-                if name not in existing:
-                    await self._db.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {name} {decl}"
-                    )
+    async def executescript(self, script: str) -> None:
+        await self.db.executescript(script)
+        await self.db.commit()
+
+    async def execute(self, sql: str, params: Sequence[object] = ()) -> int:
+        cursor = await self.db.execute(sql, params)
+        try:
+            return cursor.rowcount or 0
+        finally:
+            await cursor.close()
+
+    async def fetchone(
+        self, sql: str, params: Sequence[object] = ()
+    ) -> Any | None:
+        cursor = await self.db.execute(sql, params)
+        try:
+            return await cursor.fetchone()
+        finally:
+            await cursor.close()
+
+    async def fetchall(
+        self, sql: str, params: Sequence[object] = ()
+    ) -> list[Any]:
+        cursor = await self.db.execute(sql, params)
+        try:
+            return list(await cursor.fetchall())
+        finally:
+            await cursor.close()
+
+    async def table_columns(self, table: str) -> set[str]:
+        cursor = await self.db.execute(f"PRAGMA table_info({table})")
+        try:
+            rows = await cursor.fetchall()
+        finally:
+            await cursor.close()
+        return {row["name"] for row in rows}
+
+    async def commit(self) -> None:
+        await self.db.commit()
 
     async def close(self) -> None:
         if self._db is not None:
             await self._db.close()
             self._db = None
 
+
+class _PostgresBackend:
+    """Async psycopg adapter. Queries are written with ``?`` placeholders.
+
+    A single connection is used and serialized with a lock: this bot issues
+    short, infrequent queries, so a pool would add moving parts without a
+    practical benefit. ``autocommit`` keeps the adapter close to the SQLite
+    behaviour (each write is durable) and avoids holding transactions open
+    across Discord API calls.
+    """
+
+    def __init__(self, dsn: str) -> None:
+        self._dsn = dsn
+        self._db: Any | None = None
+        self._lock = asyncio.Lock()
+
     @property
-    def _conn(self) -> aiosqlite.Connection:
+    def db(self) -> Any:
+        if self._db is None:
+            raise RuntimeError("PostgreSQL backend is not connected")
+        return self._db
+
+    async def connect(self) -> None:
+        # Imported lazily so SQLite-only installs don't need psycopg present.
+        from psycopg import AsyncConnection
+        from psycopg.rows import dict_row
+
+        self._db = await AsyncConnection.connect(
+            self._dsn, autocommit=True, row_factory=dict_row
+        )
+
+    async def executescript(self, script: str) -> None:
+        for statement in _split_statements(script):
+            await self.execute(statement)
+
+    async def execute(self, sql: str, params: Sequence[object] = ()) -> int:
+        async with self._lock:
+            async with self.db.cursor() as cursor:
+                await cursor.execute(_translate_sql(sql), params)
+                return cursor.rowcount or 0
+
+    async def fetchone(
+        self, sql: str, params: Sequence[object] = ()
+    ) -> Any | None:
+        async with self._lock:
+            async with self.db.cursor() as cursor:
+                await cursor.execute(_translate_sql(sql), params)
+                return await cursor.fetchone()
+
+    async def fetchall(
+        self, sql: str, params: Sequence[object] = ()
+    ) -> list[Any]:
+        async with self._lock:
+            async with self.db.cursor() as cursor:
+                await cursor.execute(_translate_sql(sql), params)
+                return list(await cursor.fetchall())
+
+    async def table_columns(self, table: str) -> set[str]:
+        rows = await self.fetchall(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = ? AND table_schema = current_schema()",
+            (table,),
+        )
+        return {row["column_name"] for row in rows}
+
+    async def commit(self) -> None:
+        # autocommit=True: every statement is already committed.
+        return None
+
+    async def close(self) -> None:
+        if self._db is not None:
+            await self._db.close()
+            self._db = None
+
+
+class LinkStore:
+    def __init__(
+        self, database_path: str, database_url: str | None = None
+    ) -> None:
+        self._path = database_path
+        self._database_url = _normalise_database_url(database_url)
+        self._db: _SQLiteBackend | _PostgresBackend | None = None
+
+    @property
+    def is_postgres(self) -> bool:
+        return bool(
+            self._database_url
+            and self._database_url.startswith("postgresql://")
+        )
+
+    @property
+    def backend_name(self) -> str:
+        return "postgresql" if self.is_postgres else "sqlite"
+
+    async def connect(self) -> None:
+        if self._db is not None:
+            await self.close()
+        if self.is_postgres:
+            backend: _SQLiteBackend | _PostgresBackend = _PostgresBackend(
+                self._database_url or ""
+            )
+            await backend.connect()
+            await backend.executescript(_postgres_schema(_SCHEMA))
+        else:
+            path = self._path
+            if self._database_url and self._database_url.startswith("sqlite://"):
+                path = _sqlite_path(self._database_url)
+            backend = _SQLiteBackend(path)
+            await backend.connect()
+            await backend.executescript(_SCHEMA)
+        self._db = backend
+        await self._apply_migrations()
+        await backend.commit()
+
+    async def _apply_migrations(self) -> None:
+        """Add columns introduced after a table first shipped (idempotent)."""
+        for table, columns in _MIGRATIONS.items():
+            existing = await self._backend.table_columns(table)
+            for name, decl in columns.items():
+                if name not in existing:
+                    await self._backend.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {decl}"
+                    )
+
+    @property
+    def _backend(self) -> _SQLiteBackend | _PostgresBackend:
         if self._db is None:
             raise RuntimeError("LinkStore.connect() must be called before use")
         return self._db
 
+    async def close(self) -> None:
+        if self._db is not None:
+            await self._db.close()
+            self._db = None
+
     async def get(self, discord_id: str) -> AccountLink | None:
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT * FROM account_links WHERE discord_id = ?", (discord_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return _row_to_link(row) if row else None
 
     async def save(
@@ -233,7 +396,7 @@ class LinkStore:
         email: str | None,
     ) -> AccountLink:
         linked_at = datetime.now(timezone.utc).isoformat()
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO account_links (discord_id, seerr_user_id, plex_username, email, linked_at)
             VALUES (?, ?, ?, ?, ?)
@@ -245,29 +408,27 @@ class LinkStore:
             """,
             (discord_id, seerr_user_id, plex_username, email, linked_at),
         )
-        await self._conn.commit()
+        await self._backend.commit()
         return AccountLink(discord_id, seerr_user_id, plex_username, email, linked_at)
 
     async def get_by_seerr_user(self, seerr_user_id: int) -> AccountLink | None:
         """Reverse lookup: find the Discord link for a Seerr user id."""
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT * FROM account_links WHERE seerr_user_id = ? LIMIT 1",
             (seerr_user_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return _row_to_link(row) if row else None
 
     async def remove(self, discord_id: str) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             "DELETE FROM account_links WHERE discord_id = ?", (discord_id,)
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def list_links(self) -> list[AccountLink]:
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             "SELECT * FROM account_links ORDER BY linked_at DESC"
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [_row_to_link(row) for row in rows]
 
     # -- tracked requests (notifications + activity log) -------------------
@@ -291,7 +452,7 @@ class LinkStore:
         that are already in a terminal state without triggering a DM for them.
         """
         now = datetime.now(timezone.utc).isoformat()
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO tracked_requests
                 (request_id, discord_id, media_type, tmdb_id, title, seasons,
@@ -306,43 +467,40 @@ class LinkStore:
              1 if notified_available else 0, 1 if notified_declined else 0,
              now, now, source),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def pending_tracked(self) -> list[TrackedRequest]:
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             """
             SELECT * FROM tracked_requests
             WHERE notified_available = 0 AND notified_declined = 0
             ORDER BY created_at ASC
             """
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [_row_to_tracked(row) for row in rows]
 
     async def recent_tracked(self, limit: int = 50) -> list[TrackedRequest]:
-        async with self._conn.execute(
-            "SELECT * FROM tracked_requests ORDER BY created_at DESC LIMIT ?", (limit,)
-        ) as cursor:
-            rows = await cursor.fetchall()
+        rows = await self._backend.fetchall(
+            "SELECT * FROM tracked_requests ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
         return [_row_to_tracked(row) for row in rows]
 
     async def get_tracked(self, request_id: int) -> TrackedRequest | None:
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT * FROM tracked_requests WHERE request_id = ?", (request_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return _row_to_tracked(row) if row else None
 
     async def list_tracked_for(
         self, discord_id: str, limit: int = 25
     ) -> list[TrackedRequest]:
         """A user's own recent requests (newest first) for the /myrequests command."""
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             "SELECT * FROM tracked_requests WHERE discord_id = ? "
             "ORDER BY created_at DESC, request_id DESC LIMIT ?",
             (discord_id, limit),
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [_row_to_tracked(row) for row in rows]
 
     async def mark_tracked(
@@ -369,35 +527,35 @@ class LinkStore:
             sets.append("notified_declined = ?")
             params.append(1 if notified_declined else 0)
         params.append(request_id)
-        await self._conn.execute(
-            f"UPDATE tracked_requests SET {', '.join(sets)} WHERE request_id = ?", params
+        await self._backend.execute(
+            f"UPDATE tracked_requests SET {', '.join(sets)} WHERE request_id = ?",
+            params,
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def remove_tracked(self, request_id: int) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             "DELETE FROM tracked_requests WHERE request_id = ?", (request_id,)
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     # -- app settings (web-editable overrides, persisted across restarts) --
 
     async def get_setting(self, key: str) -> str | None:
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT value FROM app_settings WHERE key = ?", (key,)
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return row["value"] if row else None
 
     async def set_setting(self, key: str, value: str) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO app_settings (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """,
             (key, value),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     # -- tracked issues (resolution notifications + dashboard) -------------
 
@@ -415,7 +573,7 @@ class LinkStore:
         problem_episode: int | None = None,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO tracked_issues
                 (issue_id, discord_id, media_type, tmdb_id, title, issue_type,
@@ -433,31 +591,29 @@ class LinkStore:
             (issue_id, discord_id, media_type, tmdb_id, title, issue_type,
              message, status, problem_season, problem_episode, now, now),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def pending_issues(self) -> list[TrackedIssue]:
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             """
             SELECT * FROM tracked_issues
             WHERE notified_resolved = 0
             ORDER BY created_at ASC
             """
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [_row_to_tracked_issue(row) for row in rows]
 
     async def recent_issues(self, limit: int = 100) -> list[TrackedIssue]:
-        async with self._conn.execute(
-            "SELECT * FROM tracked_issues ORDER BY created_at DESC LIMIT ?", (limit,)
-        ) as cursor:
-            rows = await cursor.fetchall()
+        rows = await self._backend.fetchall(
+            "SELECT * FROM tracked_issues ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
         return [_row_to_tracked_issue(row) for row in rows]
 
     async def get_tracked_issue(self, issue_id: int) -> TrackedIssue | None:
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT * FROM tracked_issues WHERE issue_id = ?", (issue_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return _row_to_tracked_issue(row) if row else None
 
     async def mark_issue(
@@ -489,21 +645,21 @@ class LinkStore:
                 sets.append(f"{column} = ?")
                 params.append(value)
         params.append(issue_id)
-        await self._conn.execute(
-            f"UPDATE tracked_issues SET {', '.join(sets)} WHERE issue_id = ?", params
+        await self._backend.execute(
+            f"UPDATE tracked_issues SET {', '.join(sets)} WHERE issue_id = ?",
+            params,
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def issues_awaiting_import(self) -> list[TrackedIssue]:
         """Issues whose re-grab was pushed to the download client but hasn't imported."""
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             """
             SELECT * FROM tracked_issues
             WHERE regrab_state = 'grabbed' AND notified_resolved = 0
             ORDER BY created_at ASC
             """
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [_row_to_tracked_issue(row) for row in rows]
 
     # -- issue card copies (for syncing outcomes across every admin's card) --
@@ -511,7 +667,7 @@ class LinkStore:
     async def add_issue_message(
         self, issue_id: int, channel_id: int, message_id: int
     ) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO issue_messages (issue_id, channel_id, message_id)
             VALUES (?, ?, ?)
@@ -519,46 +675,45 @@ class LinkStore:
             """,
             (issue_id, channel_id, message_id),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def list_issue_messages(self, issue_id: int) -> list[IssueMessage]:
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             "SELECT * FROM issue_messages WHERE issue_id = ?", (issue_id,)
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [
             IssueMessage(row["issue_id"], row["channel_id"], row["message_id"])
             for row in rows
         ]
 
     async def delete_issue_messages(self, issue_id: int) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             "DELETE FROM issue_messages WHERE issue_id = ?", (issue_id,)
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def remove_issue(self, issue_id: int) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             "DELETE FROM tracked_issues WHERE issue_id = ?", (issue_id,)
         )
-        await self._conn.execute(
+        await self._backend.execute(
             "DELETE FROM issue_messages WHERE issue_id = ?", (issue_id,)
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def remove_resolved_issues(self) -> int:
         """Delete every resolved issue (and its card records); returns the count."""
-        await self._conn.execute(
+        await self._backend.execute(
             """
             DELETE FROM issue_messages WHERE issue_id IN
                 (SELECT issue_id FROM tracked_issues WHERE status = 2)
             """
         )
-        cursor = await self._conn.execute(
+        deleted = await self._backend.execute(
             "DELETE FROM tracked_issues WHERE status = 2"  # ISSUE_RESOLVED
         )
-        await self._conn.commit()
-        return cursor.rowcount or 0
+        await self._backend.commit()
+        return deleted
 
     # -- Plex invites (per-user quota + audit) -----------------------------
 
@@ -566,45 +721,42 @@ class LinkStore:
         self, inviter_discord_id: str, invited_email: str, status: str
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO invites (inviter_discord_id, invited_email, status, created_at)
             VALUES (?, ?, ?, ?)
             """,
             (inviter_discord_id, invited_email, status, now),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def count_invites(self, inviter_discord_id: str) -> int:
         """Count successful invites a user has sent (failures don't burn quota)."""
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT COUNT(*) AS n FROM invites WHERE inviter_discord_id = ? AND status = 'sent'",
             (inviter_discord_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return int(row["n"]) if row else 0
 
     async def recent_invites(self, limit: int = 100) -> list[InviteRecord]:
-        async with self._conn.execute(
+        rows = await self._backend.fetchall(
             "SELECT * FROM invites ORDER BY created_at DESC LIMIT ?", (limit,)
-        ) as cursor:
-            rows = await cursor.fetchall()
+        )
         return [_row_to_invite(row) for row in rows]
 
     async def invites_sent_total(self) -> int:
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT COUNT(*) AS n FROM invites WHERE status = 'sent'"
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return int(row["n"]) if row else 0
 
     async def set_invite_limit(self, discord_id: str, limit: int | None) -> None:
         """Set (or clear, with None) a per-user invite cap override."""
-        await self._conn.execute(
+        await self._backend.execute(
             "UPDATE account_links SET invite_limit = ? WHERE discord_id = ?",
             (limit, discord_id),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     # -- Radarr/Sonarr instances (VaultRequestrr-owned connections) --------
 
@@ -615,15 +767,13 @@ class LinkStore:
         else:
             sql = "SELECT * FROM arr_instances ORDER BY kind, label"
             args = ()
-        async with self._conn.execute(sql, args) as cursor:
-            rows = await cursor.fetchall()
+        rows = await self._backend.fetchall(sql, args)
         return [_row_to_arr(row) for row in rows]
 
     async def get_arr_instance(self, instance_id: str) -> ArrInstance | None:
-        async with self._conn.execute(
+        row = await self._backend.fetchone(
             "SELECT * FROM arr_instances WHERE id = ?", (instance_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
+        )
         return _row_to_arr(row) if row else None
 
     async def add_arr_instance(
@@ -642,7 +792,7 @@ class LinkStore:
         created_at = datetime.now(timezone.utc).isoformat()
         if is_default:
             await self._clear_default(kind)
-        await self._conn.execute(
+        await self._backend.execute(
             """
             INSERT INTO arr_instances
                 (id, kind, label, base_url, api_key, is_4k, is_default, created_at)
@@ -651,8 +801,49 @@ class LinkStore:
             (instance_id, kind, label, base_url, api_key,
              1 if is_4k else 0, 1 if is_default else 0, created_at),
         )
-        await self._conn.commit()
+        await self._backend.commit()
         return ArrInstance(
+            instance_id, kind, label, base_url, api_key, is_4k, is_default, created_at
+        )
+
+    async def upsert_arr_instance(
+        self,
+        instance_id: str,
+        *,
+        kind: str,
+        label: str,
+        base_url: str,
+        api_key: str,
+        is_4k: bool = False,
+        is_default: bool = False,
+    ) -> ArrInstance:
+        """Insert or refresh an instance with a caller-supplied stable id.
+
+        Used for env-defined connections so every restart updates the same row
+        instead of creating duplicates. ``created_at`` is preserved on update.
+        """
+        created_at = datetime.now(timezone.utc).isoformat()
+        if is_default:
+            await self._clear_default(kind)
+        await self._backend.execute(
+            """
+            INSERT INTO arr_instances
+                (id, kind, label, base_url, api_key, is_4k, is_default, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                label = excluded.label,
+                base_url = excluded.base_url,
+                api_key = excluded.api_key,
+                is_4k = excluded.is_4k,
+                is_default = excluded.is_default
+            """,
+            (instance_id, kind, label, base_url, api_key,
+             1 if is_4k else 0, 1 if is_default else 0, created_at),
+        )
+        await self._backend.commit()
+        saved = await self.get_arr_instance(instance_id)
+        return saved or ArrInstance(
             instance_id, kind, label, base_url, api_key, is_4k, is_default, created_at
         )
 
@@ -671,7 +862,7 @@ class LinkStore:
             return
         if is_default:
             await self._clear_default(existing.kind)
-        await self._conn.execute(
+        await self._backend.execute(
             """
             UPDATE arr_instances
             SET label = ?, base_url = ?, api_key = ?, is_4k = ?, is_default = ?
@@ -680,21 +871,89 @@ class LinkStore:
             (label, base_url, api_key, 1 if is_4k else 0,
              1 if is_default else 0, instance_id),
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def delete_arr_instance(self, instance_id: str) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             "DELETE FROM arr_instances WHERE id = ?", (instance_id,)
         )
-        await self._conn.commit()
+        await self._backend.commit()
 
     async def _clear_default(self, kind: str) -> None:
-        await self._conn.execute(
+        await self._backend.execute(
             "UPDATE arr_instances SET is_default = 0 WHERE kind = ?", (kind,)
         )
 
 
-def _row_to_tracked(row: aiosqlite.Row) -> TrackedRequest:
+def _normalise_database_url(url: str | None) -> str | None:
+    """Normalise common PostgreSQL URL forms; reject anything unsupported."""
+    if url is None:
+        return None
+    url = url.strip()
+    if not url:
+        return None
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    elif url.startswith("postgresql+psycopg://"):
+        url = "postgresql://" + url[len("postgresql+psycopg://"):]
+    if not url.startswith(("postgresql://", "sqlite://")):
+        raise ValueError(
+            "DATABASE_URL must start with postgresql:// (or sqlite:// for SQLite)"
+        )
+    return url
+
+
+def _sqlite_path(url: str) -> str:
+    """Turn a sqlite:// URL into a filesystem path (or :memory:)."""
+    path = url[len("sqlite://"):]
+    if path in (":memory:", "/:memory:"):
+        return ":memory:"
+    return path or "data/vaultrequestrr.sqlite3"
+
+
+def _translate_sql(sql: str) -> str:
+    """Translate ``?`` placeholders to psycopg's ``%s`` form.
+
+    Seerr's own SQL doesn't contain question marks, but this scans outside
+    single-quoted strings so future literals don't get mangled.
+    """
+    out: list[str] = []
+    in_string = False
+    i = 0
+    while i < len(sql):
+        char = sql[i]
+        if char == "'":
+            if in_string and i + 1 < len(sql) and sql[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_string = not in_string
+            out.append(char)
+        elif char == "?" and not in_string:
+            out.append("%s")
+        else:
+            out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _split_statements(script: str) -> list[str]:
+    """Split a SQL script on semicolons (our schema has no quoted semicolons)."""
+    return [part.strip() for part in script.split(";") if part.strip()]
+
+
+def _postgres_schema(schema: str) -> str:
+    """Adapt the SQLite schema for PostgreSQL.
+
+    Only the invites auto-increment column differs; integer flags and TEXT
+    timestamps are deliberately kept as-is so both backends behave identically.
+    """
+    return schema.replace(
+        "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY"
+    )
+
+
+def _row_to_tracked(row: Any) -> TrackedRequest:
     keys = row.keys()
     return TrackedRequest(
         request_id=row["request_id"],
@@ -713,7 +972,7 @@ def _row_to_tracked(row: aiosqlite.Row) -> TrackedRequest:
     )
 
 
-def _row_to_tracked_issue(row: aiosqlite.Row) -> TrackedIssue:
+def _row_to_tracked_issue(row: Any) -> TrackedIssue:
     return TrackedIssue(
         issue_id=row["issue_id"],
         discord_id=row["discord_id"],
@@ -735,7 +994,7 @@ def _row_to_tracked_issue(row: aiosqlite.Row) -> TrackedIssue:
     )
 
 
-def _row_to_invite(row: aiosqlite.Row) -> InviteRecord:
+def _row_to_invite(row: Any) -> InviteRecord:
     return InviteRecord(
         id=row["id"],
         inviter_discord_id=row["inviter_discord_id"],
@@ -745,7 +1004,7 @@ def _row_to_invite(row: aiosqlite.Row) -> InviteRecord:
     )
 
 
-def _row_to_arr(row: aiosqlite.Row) -> ArrInstance:
+def _row_to_arr(row: Any) -> ArrInstance:
     return ArrInstance(
         id=row["id"],
         kind=row["kind"],
@@ -758,7 +1017,7 @@ def _row_to_arr(row: aiosqlite.Row) -> ArrInstance:
     )
 
 
-def _row_to_link(row: aiosqlite.Row) -> AccountLink:
+def _row_to_link(row: Any) -> AccountLink:
     keys = row.keys()
     return AccountLink(
         discord_id=row["discord_id"],
