@@ -115,6 +115,10 @@ Successful manual mappings are written back into Seerr's notification settings,
 so future scans can find them. The Import page is behind the normal dashboard
 authentication (or `WEB_AUTH_DISABLED` if you deliberately disabled it).
 
+When a request made in the Seerr web UI belongs to a user with multiple linked
+Discord IDs, availability/decline DMs go to **all** of them. Requests submitted
+through the Discord bot still only DM the original requester.
+
 ## Quick start
 
 1. Create a Discord bot at <https://discord.com/developers/applications>, copy the

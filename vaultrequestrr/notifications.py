@@ -267,9 +267,11 @@ class NotificationService:
             return None
         if info is None or info.requested_by_id is None or info.media_type not in ("movie", "tv"):
             return None
-        link = await self.bot.store.get_by_seerr_user(info.requested_by_id)
-        if link is None:
+        links = await self.bot.store.list_by_seerr_user(info.requested_by_id)
+        if not links:
             return None
+        link = links[0]
+        recipients = [candidate.discord_id for candidate in links]
         seasons = None
         if info.media_type == "tv":
             seasons = ",".join(str(n) for n in sorted(info.requested_seasons)) or "all"
@@ -284,10 +286,11 @@ class NotificationService:
             title,
             seasons,
             source="seerr",
+            discord_ids=recipients,
         )
         logger.info(
-            "Adopted external request %s (%s) for Discord user %s",
-            request_id, title or info.tmdb_id, link.discord_id,
+            "Adopted external request %s (%s) for Discord users %s",
+            request_id, title or info.tmdb_id, ", ".join(recipients),
         )
         return await self.bot.store.get_tracked(request_id)
 
@@ -339,9 +342,11 @@ class NotificationService:
         store = self.bot.store
         if await store.get_tracked(req.id) is not None:
             return  # bot-submitted, or already adopted (e.g. via the webhook)
-        link = await store.get_by_seerr_user(req.requested_by_id)
-        if link is None:
+        links = await store.list_by_seerr_user(req.requested_by_id)
+        if not links:
             return
+        link = links[0]
+        recipients = [candidate.discord_id for candidate in links]
         seasons = None
         if req.media_type == "tv":
             seasons = ",".join(str(n) for n in sorted(req.seasons)) or "all"
@@ -366,10 +371,11 @@ class NotificationService:
             source="seerr",
             notified_available=already_available,
             notified_declined=already_declined,
+            discord_ids=recipients,
         )
         logger.info(
-            "Adopted external request %s (%s) for Discord user %s%s",
-            req.id, title or req.tmdb_id, link.discord_id,
+            "Adopted external request %s (%s) for Discord users %s%s",
+            req.id, title or req.tmdb_id, ", ".join(recipients),
             " [backfill]" if backfill else "",
         )
 
@@ -640,12 +646,6 @@ class NotificationService:
             logger.warning("Failed to DM user %s: %s", tracked.discord_id, exc)
 
     async def _dm(self, tracked: TrackedRequest, *, available: bool) -> None:
-        try:
-            user = await self.bot.fetch_user(int(tracked.discord_id))
-        except (discord.NotFound, discord.HTTPException, ValueError) as exc:
-            logger.warning("Could not resolve Discord user %s: %s", tracked.discord_id, exc)
-            return
-
         title = tracked.title or "Your request"
         if tracked.seasons and tracked.seasons != "all":
             title = f"{title} (seasons {tracked.seasons})"
@@ -692,12 +692,30 @@ class NotificationService:
         body.set_footer(text="VaultRequestrr")
         embeds.append(body)
 
-        try:
-            await user.send(embeds=embeds)
-        except discord.Forbidden:
-            logger.info("User %s has DMs disabled; skipping notification", tracked.discord_id)
-        except discord.HTTPException as exc:
-            logger.warning("Failed to DM user %s: %s", tracked.discord_id, exc)
+        recipients = await self.bot.store.list_tracked_request_recipients(
+            tracked.request_id
+        )
+        if not recipients:
+            recipients = [tracked.discord_id]
+        # A Seerr user can have several linked Discord accounts. Requests
+        # adopted from the Seerr web UI DM all of them; bot-submitted requests
+        # only have the original requester in this table.
+        for discord_id in dict.fromkeys(recipients):
+            try:
+                user = await self.bot.fetch_user(int(discord_id))
+            except (discord.NotFound, discord.HTTPException, ValueError) as exc:
+                logger.warning(
+                    "Could not resolve Discord user %s: %s", discord_id, exc
+                )
+                continue
+            try:
+                await user.send(embeds=embeds)
+            except discord.Forbidden:
+                logger.info(
+                    "User %s has DMs disabled; skipping notification", discord_id
+                )
+            except discord.HTTPException as exc:
+                logger.warning("Failed to DM user %s: %s", discord_id, exc)
 
     async def _add_quota_field(
         self, embed: discord.Embed, tracked: TrackedRequest
