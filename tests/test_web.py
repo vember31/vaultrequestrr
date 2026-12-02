@@ -1230,12 +1230,30 @@ async def test_import_page_lists_seerr_discord_ids(client):
 
 
 @pytest.mark.asyncio
+async def test_import_page_shows_new_ids_when_some_are_already_linked(client):
+    cli, store, dash = client
+    await store.save("111", 1, "alice_plex", "alice@example.com")
+    dash.bot.seerr.users = [
+        SeerrUser(1, "Alice", "alice", "alice_plex", "alice@example.com"),
+    ]
+    dash.bot.seerr.notification_settings = {1: {"discordIds": ["111", "222"]}}
+    await cli.post("/login", data={"password": "secret"})
+
+    body = await (await cli.get("/import")).text()
+    assert "linked" in body and "111" in body
+    assert "1 new" in body
+    assert 'name="seerr_user_id" value="1"' in body
+
+
+@pytest.mark.asyncio
 async def test_import_seerr_action_links_selected_user(client):
     cli, store, dash = client
     dash.bot.seerr.users = [
         SeerrUser(1, "Alice", "alice", "alice_plex", "alice@example.com"),
     ]
-    dash.bot.seerr.notification_settings = {1: {"discordIds": ["111"]}}
+    dash.bot.seerr.notification_settings = {
+        1: {"discordIds": ["111", "222"]}
+    }
     await cli.post("/login", data={"password": "secret"})
 
     resp = await cli.post(
@@ -1244,8 +1262,8 @@ async def test_import_seerr_action_links_selected_user(client):
         allow_redirects=False,
     )
     assert resp.status == 302
-    link = await store.get("111")
-    assert link is not None and link.seerr_user_id == 1
+    assert (await store.get("111")).seerr_user_id == 1
+    assert (await store.get("222")).seerr_user_id == 1
 
 
 @pytest.mark.asyncio

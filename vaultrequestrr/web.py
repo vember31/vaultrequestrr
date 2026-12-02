@@ -325,28 +325,37 @@ class WebDashboard:
             user = candidate.user
             label = user.plex_username or user.email or user.display_name or user.username or "—"
             discord_ids = ", ".join(candidate.discord_ids) or "—"
-            if candidate.existing_link is not None:
-                status = (
-                    '<span class="badge ok">linked</span> '
-                    f'<code>{html.escape(candidate.existing_link.discord_id)}</code>'
-                )
-                checkbox = ""
-            elif candidate.error:
+            linked_ids = ", ".join(candidate.existing_discord_ids)
+            new_ids = candidate.new_discord_ids
+            if candidate.error:
                 status = (
                     '<span class="badge bad">error</span> '
                     f'<span class="muted small">{html.escape(candidate.error)}</span>'
                 )
                 checkbox = ""
-            elif candidate.discord_ids:
-                status = '<span class="badge pend">ready</span>'
-                ready += 1
-                checkbox = (
-                    f'<input type="checkbox" name="seerr_user_id" '
-                    f'value="{user.id}" checked>'
-                )
             else:
-                status = '<span class="muted small">No Discord ID in Seerr</span>'
-                checkbox = ""
+                bits = []
+                if linked_ids:
+                    bits.append(
+                        f'<span class="badge ok">linked</span> '
+                        f'<code>{html.escape(linked_ids)}</code>'
+                    )
+                if new_ids:
+                    ready += 1
+                    bits.append(
+                        f'<span class="badge pend">{len(new_ids)} new</span>'
+                    )
+                    checkbox = (
+                        f'<input type="checkbox" name="seerr_user_id" '
+                        f'value="{user.id}" checked>'
+                    )
+                else:
+                    checkbox = ""
+                if not bits:
+                    bits.append(
+                        '<span class="muted small">No Discord ID in Seerr</span>'
+                    )
+                status = " ".join(bits)
             rows += f"""
             <tr>
               <td>{checkbox}</td>
@@ -364,10 +373,10 @@ class WebDashboard:
         {f'<div class="card"><p class="error">Could not scan Seerr: {html.escape(scan_error)}</p></div>' if scan_error else ''}
         <div class="card">
           <h2>Import links from Seerr</h2>
-          <p class="muted small">This reads the Discord IDs already stored in each
-            Seerr user's notification settings. Existing VaultRequestrr links and
-            conflicts are skipped, never overwritten. Only the first Discord ID per
-            Seerr user is imported.</p>
+          <p class="muted small">This reads every Discord ID stored in each Seerr
+            user's notification settings. Existing links are kept and new IDs are
+            added; conflicts with a different Seerr user are skipped, never
+            overwritten.</p>
           <form method="post" action="/import/seerr">
             <table>
               <thead><tr><th></th><th>Seerr ID</th><th>Plex/Seerr</th><th>Email</th><th>Discord ID(s) in Seerr</th><th>Status</th></tr></thead>
