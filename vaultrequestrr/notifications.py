@@ -695,6 +695,14 @@ class NotificationService:
         recipients = await self.bot.store.list_tracked_request_recipients(
             tracked.request_id
         )
+        # For web-UI requests, resolve the Seerr user's current links at DM time.
+        # That way IDs imported after the request was adopted are included too.
+        if tracked.source == "seerr":
+            primary = await self.bot.store.get(tracked.discord_id)
+            if primary is not None:
+                links = await self.bot.store.list_by_seerr_user(primary.seerr_user_id)
+                if links:
+                    recipients = [link.discord_id for link in links]
         if not recipients:
             recipients = [tracked.discord_id]
         # A Seerr user can have several linked Discord accounts. Requests
