@@ -66,6 +66,9 @@ user.
 - **Public request flow** — optionally make the search, season picker and
   confirmation public, and/or announce every request in a channel (pending or
   auto-approved)
+- **Admin bulk linking** — import links from Discord IDs already stored in
+  Seerr's notification settings, or paste bulk mappings, so users don't have to
+  self-link first
 - **PostgreSQL or SQLite** — choose a stateless PostgreSQL deployment or the
   original single-file SQLite store
 - **Issue reporting with automated re-grab** — users report bad video/audio/subtitles;
@@ -94,6 +97,23 @@ user.
 | `/pending` | (Admin) Review, approve, and decline requests awaiting approval |
 | `/linkstatus` | Show which Seerr account you're linked to |
 | `/unlink` | Remove your link (you'll be asked again on the next request) |
+
+## Admin bulk linking
+
+Self-service linking still works, but users no longer have to link first. Open
+**Dashboard → Import**:
+
+- **Import from Seerr** scans every Seerr user's notification settings for
+  Discord IDs and offers to import them in bulk. Existing links and conflicts
+  are skipped, never overwritten. Only the first Discord ID per Seerr user is
+  imported.
+- **Manual bulk mapping** accepts one line per user:
+  - `discord_id,seerr_user_id`
+  - `discord_id,plex_username_or_email`
+
+Successful manual mappings are written back into Seerr's notification settings,
+so future scans can find them. The Import page is behind the normal dashboard
+authentication (or `WEB_AUTH_DISABLED` if you deliberately disabled it).
 
 ## Quick start
 

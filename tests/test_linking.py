@@ -8,6 +8,7 @@ from vaultrequestrr.store import LinkStore
 USERS_PAYLOAD = {
     "results": [
         {"id": 1, "displayName": "Alice", "username": "alice", "plexUsername": "alice_plex", "email": "alice@example.com"},
+        {"id": 2, "displayName": "Bob", "username": "bob", "plexUsername": "bob_plex", "email": "bob@example.com"},
     ]
 }
 
@@ -70,6 +71,97 @@ async def test_link_not_found(store):
 
     assert result.status is LinkStatus.NOT_FOUND
     assert not await linker.is_linked("discord-2")
+
+
+def import_handler(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path == "/api/v1/user":
+        return httpx.Response(200, json=USERS_PAYLOAD)
+    if path == "/api/v1/user/1/settings/notifications":
+        if request.method == "GET":
+            return httpx.Response(200, json={"discordIds": ["111", "222"]})
+        return httpx.Response(200, json={})
+    if path == "/api/v1/user/2/settings/notifications":
+        if request.method == "GET":
+            return httpx.Response(200, json={"discordId": "333"})
+        return httpx.Response(200, json={})
+    return httpx.Response(404, json={"message": "nope"})
+
+
+@pytest.mark.asyncio
+async def test_scan_seerr_discord_ids(store):
+    seerr = seerr_with(import_handler)
+    linker = AccountLinker(seerr, store)
+    try:
+        candidates = await linker.scan_seerr_discord_ids()
+    finally:
+        await seerr.aclose()
+
+    by_id = {c.user.id: c for c in candidates}
+    assert by_id[1].discord_ids == ("111", "222")
+    assert by_id[2].discord_ids == ("333",)
+    assert by_id[1].existing_link is None
+
+
+@pytest.mark.asyncio
+async def test_import_candidates_links_first_discord_id(store):
+    seerr = seerr_with(import_handler)
+    linker = AccountLinker(seerr, store)
+    try:
+        result = await linker.import_candidates({1, 2})
+    finally:
+        await seerr.aclose()
+
+    assert {discord for discord, _ in result.linked} == {"111", "333"}
+    assert (await store.get("111")).seerr_user_id == 1
+    assert (await store.get("333")).seerr_user_id == 2
+    assert result.warnings  # 222 was ignored
+
+    # Re-running is idempotent and skips the existing links.
+    seerr = seerr_with(import_handler)
+    linker = AccountLinker(seerr, store)
+    try:
+        again = await linker.import_candidates({1, 2})
+    finally:
+        await seerr.aclose()
+    assert again.linked == []
+    assert len(again.skipped) == 2
+
+
+@pytest.mark.asyncio
+async def test_import_candidates_does_not_overwrite_conflicts(store):
+    await store.save("111", 99, "other", "other@example.com")
+    seerr = seerr_with(import_handler)
+    linker = AccountLinker(seerr, store)
+    try:
+        result = await linker.import_candidates({1})
+    finally:
+        await seerr.aclose()
+
+    assert result.linked == []
+    assert result.skipped and "already linked" in result.skipped[0]
+    assert (await store.get("111")).seerr_user_id == 99
+
+
+@pytest.mark.asyncio
+async def test_import_manual_by_identity_and_seerr_id(store):
+    seerr = seerr_with(import_handler)
+    linker = AccountLinker(seerr, store)
+    try:
+        result = await linker.import_manual(
+            [
+                "444,alice@example.com",
+                "555,2",
+                "not-a-line",
+            ]
+        )
+    finally:
+        await seerr.aclose()
+
+    assert {discord for discord, _ in result.linked} == {"444", "555"}
+    assert (await store.get("444")).seerr_user_id == 1
+    assert (await store.get("555")).seerr_user_id == 2
+    assert result.errors  # malformed line reported
 
 
 @pytest.mark.asyncio
