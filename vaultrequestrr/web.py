@@ -59,6 +59,9 @@ class WebDashboard:
                 web.post("/links/unlink", self.unlink_action),
                 web.post("/links/remap", self.remap_action),
                 web.post("/links/limit", self.limit_action),
+                web.get("/import", self.import_page),
+                web.post("/import/seerr", self.import_seerr_action),
+                web.post("/import/manual", self.import_manual_action),
                 web.get("/invites", self.invites_page),
                 web.get("/activity", self.activity_page),
                 web.get("/activity/detail", self.activity_detail),
@@ -306,6 +309,88 @@ class WebDashboard:
         </div>
         """
         return _html(_layout("Links", body))
+
+    async def import_page(self, request: web.Request) -> web.Response:
+        """Admin bulk-link workflow: scan Seerr, plus a manual mapping form."""
+        scan_error = ""
+        candidates = []
+        try:
+            candidates = await self.bot.linker.scan_seerr_discord_ids()
+        except SeerrError as exc:
+            scan_error = str(exc)
+
+        rows = ""
+        ready = 0
+        for candidate in candidates:
+            user = candidate.user
+            label = user.plex_username or user.email or user.display_name or user.username or "—"
+            discord_ids = ", ".join(candidate.discord_ids) or "—"
+            if candidate.existing_link is not None:
+                status = (
+                    '<span class="badge ok">linked</span> '
+                    f'<code>{html.escape(candidate.existing_link.discord_id)}</code>'
+                )
+                checkbox = ""
+            elif candidate.error:
+                status = (
+                    '<span class="badge bad">error</span> '
+                    f'<span class="muted small">{html.escape(candidate.error)}</span>'
+                )
+                checkbox = ""
+            elif candidate.discord_ids:
+                status = '<span class="badge pend">ready</span>'
+                ready += 1
+                checkbox = (
+                    f'<input type="checkbox" name="seerr_user_id" '
+                    f'value="{user.id}" checked>'
+                )
+            else:
+                status = '<span class="muted small">No Discord ID in Seerr</span>'
+                checkbox = ""
+            rows += f"""
+            <tr>
+              <td>{checkbox}</td>
+              <td>{user.id}</td>
+              <td>{html.escape(label)}</td>
+              <td>{html.escape(user.email or '—')}</td>
+              <td><code>{html.escape(discord_ids)}</code></td>
+              <td>{status}</td>
+            </tr>"""
+        if not rows:
+            rows = _empty_row(6, "No Seerr users found.", "users")
+
+        body = f"""
+        {_flash(request)}
+        {f'<div class="card"><p class="error">Could not scan Seerr: {html.escape(scan_error)}</p></div>' if scan_error else ''}
+        <div class="card">
+          <h2>Import links from Seerr</h2>
+          <p class="muted small">This reads the Discord IDs already stored in each
+            Seerr user's notification settings. Existing VaultRequestrr links and
+            conflicts are skipped, never overwritten. Only the first Discord ID per
+            Seerr user is imported.</p>
+          <form method="post" action="/import/seerr">
+            <table>
+              <thead><tr><th></th><th>Seerr ID</th><th>Plex/Seerr</th><th>Email</th><th>Discord ID(s) in Seerr</th><th>Status</th></tr></thead>
+              <tbody>{rows}</tbody>
+            </table>
+            <button type="submit">Import selected ({ready} ready)</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Manual bulk mapping</h2>
+          <p class="muted small">Use this when Seerr has no Discord ID for a user.
+            One mapping per line, either <code>discord_id,seerr_user_id</code> or
+            <code>discord_id,plex_username_or_email</code>. Successful mappings are
+            written back into Seerr's notification settings so future scans see them.</p>
+          <form method="post" action="/import/manual">
+            <label class="field">Mappings
+              <textarea name="mappings" rows="8" placeholder="123456789012345678,alice_plex&#10;987654321098765432,42"></textarea>
+            </label>
+            <button type="submit">Import mappings</button>
+          </form>
+        </div>
+        """
+        return _html(_layout("Import", body))
 
     async def activity_page(self, request: web.Request) -> web.Response:
         items = await self.bot.store.recent_tracked(100)
@@ -1048,6 +1133,33 @@ class WebDashboard:
         await self.bot.store.set_invite_limit(discord_id, limit)
         note = "Invite limit cleared (uses default)." if limit is None else f"Invite limit set to {limit}."
         raise web.HTTPFound("/links?msg=" + _q(note))
+
+    async def import_seerr_action(self, request: web.Request) -> web.Response:
+        data = await request.post()
+        selected = {
+            int(value)
+            for value in data.getall("seerr_user_id", [])
+            if str(value).strip().isdigit()
+        }
+        if not selected:
+            raise web.HTTPFound("/import?msg=" + _q("No users selected."))
+        try:
+            result = await self.bot.linker.import_candidates(selected)
+        except SeerrError as exc:
+            raise web.HTTPFound("/import?msg=" + _q(f"Seerr error: {exc}"))
+        raise web.HTTPFound("/import?msg=" + _q(result.summary))
+
+    async def import_manual_action(self, request: web.Request) -> web.Response:
+        data = await request.post()
+        raw = str(data.get("mappings", ""))
+        lines = [line for line in raw.splitlines() if line.strip()]
+        if not lines:
+            raise web.HTTPFound("/import?msg=" + _q("No mappings supplied."))
+        try:
+            result = await self.bot.linker.import_manual(lines)
+        except SeerrError as exc:
+            raise web.HTTPFound("/import?msg=" + _q(f"Seerr error: {exc}"))
+        raise web.HTTPFound("/import?msg=" + _q(result.summary))
 
     async def issue_resolve_action(self, request: web.Request) -> web.Response:
         await self._set_issue_status(request, resolved=True)
@@ -1851,6 +1963,7 @@ _ICON_PATHS = {
 _NAV = [
     ("/", "Dashboard", "home"),
     ("/links", "Links", "link"),
+    ("/import", "Import", "users"),
     ("/activity", "Activity", "activity"),
     ("/approvals", "Approvals", "approvals"),
     ("/issues", "Issues", "issue"),

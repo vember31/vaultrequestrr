@@ -5,6 +5,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from vaultrequestrr.arr import ArrManager
 from vaultrequestrr.linking import AccountLinker
+from vaultrequestrr.seerr import SeerrUser
 from vaultrequestrr.store import LinkStore
 from vaultrequestrr.web import WebDashboard
 
@@ -17,9 +18,21 @@ class FakeSeerr:
         self.pending = []
         self.server_version = None
         self.supports_issue_attribution = False
+        self.users = []
+        self.notification_settings = {}
+        self.writebacks = []
 
     async def test_connection(self):
         return None
+
+    async def list_users(self):
+        return self.users
+
+    async def get_notification_settings(self, user_id):
+        return self.notification_settings.get(user_id, {})
+
+    async def add_discord_id(self, user_id, discord_id):
+        self.writebacks.append((user_id, discord_id))
 
     async def list_pending_requests(self, *, take=100):
         return self.pending
@@ -1198,3 +1211,57 @@ async def test_public_request_settings_save_and_render(client):
     body = await (await cli.get("/settings")).text()
     assert "Public requests channel ID" in body
     assert 'value="777"' in body
+
+
+@pytest.mark.asyncio
+async def test_import_page_lists_seerr_discord_ids(client):
+    cli, _store, dash = client
+    dash.bot.seerr.users = [
+        SeerrUser(1, "Alice", "alice", "alice_plex", "alice@example.com"),
+    ]
+    dash.bot.seerr.notification_settings = {1: {"discordIds": ["111"]}}
+    await cli.post("/login", data={"password": "secret"})
+
+    body = await (await cli.get("/import")).text()
+    assert "Import links from Seerr" in body
+    assert "alice@example.com" in body
+    assert "111" in body
+    assert "1 ready" in body
+
+
+@pytest.mark.asyncio
+async def test_import_seerr_action_links_selected_user(client):
+    cli, store, dash = client
+    dash.bot.seerr.users = [
+        SeerrUser(1, "Alice", "alice", "alice_plex", "alice@example.com"),
+    ]
+    dash.bot.seerr.notification_settings = {1: {"discordIds": ["111"]}}
+    await cli.post("/login", data={"password": "secret"})
+
+    resp = await cli.post(
+        "/import/seerr",
+        data=[("seerr_user_id", "1")],
+        allow_redirects=False,
+    )
+    assert resp.status == 302
+    link = await store.get("111")
+    assert link is not None and link.seerr_user_id == 1
+
+
+@pytest.mark.asyncio
+async def test_import_manual_action_links_mapping(client):
+    cli, store, dash = client
+    dash.bot.seerr.users = [
+        SeerrUser(1, "Alice", "alice", "alice_plex", "alice@example.com"),
+    ]
+    await cli.post("/login", data={"password": "secret"})
+
+    resp = await cli.post(
+        "/import/manual",
+        data={"mappings": "444,alice@example.com"},
+        allow_redirects=False,
+    )
+    assert resp.status == 302
+    link = await store.get("444")
+    assert link is not None and link.seerr_user_id == 1
+    assert dash.bot.seerr.writebacks == [(1, "444")]
