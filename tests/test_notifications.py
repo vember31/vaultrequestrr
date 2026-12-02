@@ -519,6 +519,29 @@ async def test_webhook_adopts_external_request_and_dms_all_linked_ids(store):
 
 
 @pytest.mark.asyncio
+async def test_external_request_dms_ids_linked_after_adoption(store):
+    await store.save("42", 7, "alice", "alice@example.com")
+    processing = RequestInfo(
+        id=560, request_status=2, media_status=STATUS_PROCESSING,
+        media_type="movie", tmdb_id=603, requested_by_id=7,
+    )
+    bot = FakeBot(store, FakeSeerr(info=processing))
+    svc = NotificationService(bot)
+
+    await svc.check_request(560)  # adopt while still processing
+    assert bot.sent == []
+    await store.save("43", 7, "alice2", "alice2@example.com")
+
+    bot.seerr.info = RequestInfo(
+        id=560, request_status=2, media_status=STATUS_AVAILABLE,
+        media_type="movie", tmdb_id=603, requested_by_id=7,
+    )
+    await svc.check_request(560)
+
+    assert {uid for uid, _ in bot.sent} == {42, 43}
+
+
+@pytest.mark.asyncio
 async def test_bot_submitted_request_only_dms_original_requester(store):
     await store.save("42", 7, "alice", "alice@example.com")
     await store.save("43", 7, "alice2", "alice2@example.com")
