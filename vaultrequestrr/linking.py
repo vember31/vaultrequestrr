@@ -33,6 +33,13 @@ class LinkImportCandidate:
     discord_ids: tuple[str, ...]
     existing_link: AccountLink | None = None
     error: str | None = None
+    existing_discord_ids: tuple[str, ...] = ()
+
+    @property
+    def new_discord_ids(self) -> tuple[str, ...]:
+        """Discord IDs found in Seerr that aren't linked locally yet."""
+        linked = set(self.existing_discord_ids)
+        return tuple(discord_id for discord_id in self.discord_ids if discord_id not in linked)
 
 
 @dataclass(frozen=True)
@@ -118,21 +125,30 @@ class AccountLinker:
         if seerr_user_ids is not None:
             users = [user for user in users if user.id in seerr_user_ids]
         links = await self._store.list_links()
-        by_seerr = {link.seerr_user_id: link for link in links}
+        by_seerr: dict[int, list[AccountLink]] = {}
+        for link in links:
+            by_seerr.setdefault(link.seerr_user_id, []).append(link)
         semaphore = asyncio.Semaphore(8)
 
         async def scan_one(user: SeerrUser) -> LinkImportCandidate:
+            existing = by_seerr.get(user.id, [])
+            existing_ids = tuple(link.discord_id for link in existing)
             async with semaphore:
                 try:
                     settings = await self._seerr.get_notification_settings(user.id)
                 except SeerrError as exc:
                     return LinkImportCandidate(
-                        user, (), by_seerr.get(user.id), error=str(exc)
+                        user,
+                        (),
+                        existing[0] if existing else None,
+                        error=str(exc),
+                        existing_discord_ids=existing_ids,
                     )
             return LinkImportCandidate(
                 user,
                 _discord_ids_from_settings(settings),
-                by_seerr.get(user.id),
+                existing[0] if existing else None,
+                existing_discord_ids=existing_ids,
             )
 
         return list(await asyncio.gather(*(scan_one(user) for user in users)))
@@ -140,11 +156,11 @@ class AccountLinker:
     async def import_candidates(
         self, seerr_user_ids: set[int] | None = None
     ) -> LinkImportResult:
-        """Link Seerr users using Discord IDs already stored in Seerr.
+        """Link Seerr users using every Discord ID stored in Seerr.
 
-        Existing links and conflicts are skipped rather than overwritten. Only
-        the first Discord ID per Seerr user is imported; extra IDs are reported
-        so an admin can remap them deliberately.
+        Existing links and conflicts are skipped rather than overwritten, but
+        a Seerr user can have multiple Discord IDs and all non-conflicting ones
+        are imported.
         """
         candidates = await self.scan_seerr_discord_ids(seerr_user_ids)
 
@@ -158,43 +174,32 @@ class AccountLinker:
             if candidate.error:
                 result.errors.append(f"{label}: {candidate.error}")
                 continue
-            if candidate.existing_link is not None:
-                result.skipped.append(
-                    f"{label} is already linked to Discord "
-                    f"{candidate.existing_link.discord_id}."
-                )
-                continue
             if not candidate.discord_ids:
                 result.skipped.append(f"{label} has no Discord ID in Seerr.")
                 continue
 
-            discord_id = candidate.discord_ids[0]
-            existing_seerr = discord_to_seerr.get(discord_id)
-            if existing_seerr is not None:
-                if existing_seerr == user.id:
-                    result.skipped.append(
-                        f"Discord {discord_id} is already linked to {label}."
-                    )
-                else:
-                    result.skipped.append(
-                        f"Discord {discord_id} is already linked to Seerr user "
-                        f"{existing_seerr}; not overwriting."
-                    )
-                continue
+            for discord_id in candidate.discord_ids:
+                existing_seerr = discord_to_seerr.get(discord_id)
+                if existing_seerr is not None:
+                    if existing_seerr == user.id:
+                        result.skipped.append(
+                            f"Discord {discord_id} is already linked to {label}."
+                        )
+                    else:
+                        result.skipped.append(
+                            f"Discord {discord_id} is already linked to Seerr user "
+                            f"{existing_seerr}; not overwriting."
+                        )
+                    continue
 
-            await self._store.save(
-                discord_id=discord_id,
-                seerr_user_id=user.id,
-                plex_username=user.plex_username,
-                email=user.email,
-            )
-            discord_to_seerr[discord_id] = user.id
-            result.linked.append((discord_id, user))
-            if len(candidate.discord_ids) > 1:
-                result.warnings.append(
-                    f"{label}: imported {discord_id}; ignored extra Discord IDs "
-                    f"{', '.join(candidate.discord_ids[1:])}."
+                await self._store.save(
+                    discord_id=discord_id,
+                    seerr_user_id=user.id,
+                    plex_username=user.plex_username,
+                    email=user.email,
                 )
+                discord_to_seerr[discord_id] = user.id
+                result.linked.append((discord_id, user))
 
         return result
 
@@ -214,7 +219,6 @@ class AccountLinker:
 
         links = await self._store.list_links()
         discord_to_seerr = {link.discord_id: link.seerr_user_id for link in links}
-        seerr_to_discord = {link.seerr_user_id: link.discord_id for link in links}
         users_by_id = {user.id: user for user in users}
 
         for line_number, raw_line in enumerate(lines, 1):
@@ -242,26 +246,17 @@ class AccountLinker:
                 continue
 
             label = _user_label(user)
-            existing_discord = seerr_to_discord.get(user.id)
-            if existing_discord is not None and existing_discord != discord_id:
-                result.skipped.append(
-                    f"{label} is already linked to Discord {existing_discord}."
-                )
-                continue
             existing_seerr = discord_to_seerr.get(discord_id)
-            if existing_seerr is not None and existing_seerr != user.id:
-                result.skipped.append(
-                    f"Discord {discord_id} is already linked to Seerr user "
-                    f"{existing_seerr}."
-                )
-                continue
-            if (
-                existing_seerr == user.id
-                and existing_discord == discord_id
-            ):
-                result.skipped.append(
-                    f"Discord {discord_id} is already linked to {label}."
-                )
+            if existing_seerr is not None:
+                if existing_seerr == user.id:
+                    result.skipped.append(
+                        f"Discord {discord_id} is already linked to {label}."
+                    )
+                else:
+                    result.skipped.append(
+                        f"Discord {discord_id} is already linked to Seerr user "
+                        f"{existing_seerr}."
+                    )
                 continue
 
             await self._store.save(
@@ -271,7 +266,6 @@ class AccountLinker:
                 email=user.email,
             )
             discord_to_seerr[discord_id] = user.id
-            seerr_to_discord[user.id] = discord_id
             result.linked.append((discord_id, user))
 
             try:

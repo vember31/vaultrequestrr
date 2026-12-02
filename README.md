@@ -104,9 +104,9 @@ Self-service linking still works, but users no longer have to link first. Open
 **Dashboard → Import**:
 
 - **Import from Seerr** scans every Seerr user's notification settings for
-  Discord IDs and offers to import them in bulk. Existing links and conflicts
-  are skipped, never overwritten. Only the first Discord ID per Seerr user is
-  imported.
+  Discord IDs and offers to import them in bulk. Every Discord ID is imported;
+  existing links are kept and conflicts with a different Seerr user are skipped,
+  never overwritten.
 - **Manual bulk mapping** accepts one line per user:
   - `discord_id,seerr_user_id`
   - `discord_id,plex_username_or_email`
