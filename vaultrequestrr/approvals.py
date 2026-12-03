@@ -11,6 +11,7 @@ import re
 
 import discord
 
+from .presentation import seasons_label, title_link, tmdb_url
 from .request_cards import sync_request_status
 from .seerr import REQUEST_APPROVED, REQUEST_DECLINED, SeerrError
 from .store import TrackedRequest
@@ -49,19 +50,20 @@ async def build_approval_embeds(
             poster_url = None
 
     embeds: list[discord.Embed] = []
+    url = tmdb_url(media_type, tmdb_id)
     if poster_url:
         banner = discord.Embed(title=heading, color=color)
         banner.set_image(url=poster_url)
         embeds.append(banner)
-        body = discord.Embed(title=title, color=color)
+        body = discord.Embed(title=title, url=url, color=color)
     else:
-        body = discord.Embed(title=f"{heading} — {title}", color=color)
+        body = discord.Embed(title=f"{heading} — {title}", url=url, color=color)
     body.add_field(name="Type", value=kind, inline=True)
     if requester_label:
         body.add_field(name="Requested by", value=requester_label, inline=True)
     if seasons:
-        pretty = "All" if seasons == "all" else seasons
-        body.add_field(name="Seasons", value=pretty, inline=True)
+        pretty = seasons_label(seasons, media_type, tmdb_id)
+        body.add_field(name="Seasons", value=pretty or "All", inline=True)
     body.set_footer(text="VaultRequestrr")
     embeds.append(body)
     return embeds
@@ -142,7 +144,9 @@ async def _dm_requester_decision(
         logger.warning("Could not resolve requester %s: %s", tracked.discord_id, exc)
         return
 
-    title = tracked.title or "Your request"
+    title = title_link(
+        tracked.title or "Your request", tracked.media_type, tracked.tmdb_id
+    )
     if approved:
         heading = "✅ Request approved"
         description = f"Your request for **{title}** was approved — it's on the way! 🍿"

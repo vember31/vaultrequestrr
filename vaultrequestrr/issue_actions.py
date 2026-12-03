@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 import discord
 
 from .arr import ArrError
+from .presentation import title_link, tmdb_season_url, tmdb_url
 from .seerr import ISSUE_RESOLVED, ISSUE_TYPE_LABELS, SeerrError
 from .store import TrackedIssue
 
@@ -125,17 +126,22 @@ async def build_issue_embeds(
             poster_url = None
 
     embeds: list[discord.Embed] = []
+    url = tmdb_url(media_type, tmdb_id)
     if poster_url:
         banner = discord.Embed(title=heading, color=color)
         banner.set_image(url=poster_url)
         embeds.append(banner)
-        body = discord.Embed(title=title, color=color)
+        body = discord.Embed(title=title, url=url, color=color)
     else:
-        body = discord.Embed(title=f"{heading} — {title}", color=color)
+        body = discord.Embed(title=f"{heading} — {title}", url=url, color=color)
     body.add_field(name="Type", value=kind, inline=True)
     body.add_field(name="Problem", value=type_label, inline=True)
     if season is not None and episode is not None:
-        body.add_field(name="Episode", value=f"S{season:02d}E{episode:02d}", inline=True)
+        episode_label = f"S{season:02d}E{episode:02d}"
+        season_url = tmdb_season_url(tmdb_id, season)
+        if season_url:
+            episode_label = f"[{episode_label}]({season_url})"
+        body.add_field(name="Episode", value=episode_label, inline=True)
     if reporter_label:
         body.add_field(name="Reported by", value=reporter_label, inline=True)
     if message:
@@ -195,8 +201,11 @@ async def act_regrab(
         )
         return
     if _regrab_in_flight(tracked):
+        title = title_link(
+            tracked.title or "this title", tracked.media_type, tracked.tmdb_id
+        )
         await interaction.response.edit_message(
-            content=f"⏳ A re-grab for **{tracked.title}** is already in flight — "
+            content=f"⏳ A re-grab for **{title}** is already in flight — "
             "waiting for the replacement to download and import.",
             view=None,
         )
@@ -206,8 +215,11 @@ async def act_regrab(
     # visible "in progress" state on the card (and drop the buttons so it can't
     # be double-fired) instead of a silent defer, so every admin can see the
     # click was registered while the search runs.
+    title = title_link(
+        tracked.title or "this title", tracked.media_type, tracked.tmdb_id
+    )
     await interaction.response.edit_message(
-        content=f"⏳ Re-grabbing… searching indexers for **{tracked.title}**, "
+        content=f"⏳ Re-grabbing… searching indexers for **{title}**, "
         "this can take a moment.",
         view=None,
     )

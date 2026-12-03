@@ -21,6 +21,7 @@ from .arr import ArrClient, ArrError
 from .linking import LinkStatus
 from .logbuffer import get_records
 from .plex import PlexAuth, PlexError
+from .presentation import rating_text, runtime_text, tmdb_season_url, tmdb_url
 from .seerr import (
     ISSUE_OPEN,
     ISSUE_RESOLVED,
@@ -398,7 +399,7 @@ class WebDashboard:
         for it in items:
             rows += f"""
             <tr>
-              <td>{html.escape((it.title or '—'))}</td>
+              <td>{_media_title_link(it.title or '—', it.media_type, it.tmdb_id)}</td>
               <td>{html.escape(it.media_type)}</td>
               <td>{_requester_cell(it.discord_id, link_by_discord.get(it.discord_id))}</td>
               <td>{_status_badge(it)}</td>
@@ -503,13 +504,17 @@ class WebDashboard:
         for req in pending:
             title = await self._resolve_request_title(req)
             kind = "📺 TV" if req.media_type == "tv" else "🎬 Movie"
-            seasons = ", ".join(str(s) for s in req.seasons) or "—"
+            seasons = _seasons_html(
+                ",".join(str(s) for s in req.seasons),
+                req.media_type,
+                req.tmdb_id,
+            ) or "—"
             rows += f"""
             <tr>
-              <td>{html.escape(title)}</td>
+              <td>{_media_title_link(title, req.media_type, req.tmdb_id)}</td>
               <td>{kind}</td>
               <td>{html.escape(req.requested_by_name or '—')}</td>
-              <td>{html.escape(seasons)}</td>
+              <td>{seasons}</td>
               <td>{html.escape(_format_utc(req.created_at, tz))}</td>
               <td class="actions">
                 <form method="post" action="/approvals/approve">
@@ -613,9 +618,15 @@ class WebDashboard:
                   <input type="hidden" name="issue_id" value="{it.issue_id}">
                   <button class="danger">Remove</button>
                 </form>"""
-            title = it.title or "—"
+            title_html = _media_title_link(
+                it.title or "—", it.media_type, it.tmdb_id
+            )
             if it.problem_season is not None and it.problem_episode is not None:
-                title += f" S{it.problem_season:02d}E{it.problem_episode:02d}"
+                episode_label = f"S{it.problem_season:02d}E{it.problem_episode:02d}"
+                title_html += " " + _anchor(
+                    episode_label,
+                    tmdb_season_url(it.tmdb_id, it.problem_season),
+                )
             details_link = ""
             if it.tmdb_id and it.media_type:
                 href = f"/media?type={html.escape(it.media_type)}&tmdb={it.tmdb_id}"
@@ -624,7 +635,7 @@ class WebDashboard:
                 details_link = f'<a class="btn ghost" href="{href}">Details</a>'
             rows += f"""
             <tr>
-              <td>{html.escape(title)}</td>
+              <td>{title_html}</td>
               <td>{html.escape(type_label)}</td>
               <td>{html.escape(who)}</td>
               <td>{badge}</td>
@@ -1335,7 +1346,13 @@ class WebDashboard:
             '<span class="badge ok">Monitored</span>' if d["monitored"]
             else '<span class="badge pend">Unmonitored</span>'
         )
-        sub = f' · S{d["season"]:02d}E{d["episode"]:02d}' if d["episode"] else ""
+        sub = ""
+        if d["episode"]:
+            episode_label = f"S{d['season']:02d}E{d['episode']:02d}"
+            sub = " · " + _anchor(
+                episode_label,
+                tmdb_season_url(d["tmdb_id"], d["season"]),
+            )
 
         if d["has_file"]:
             langs = ", ".join(d["languages"]) or "—"
@@ -1369,7 +1386,7 @@ class WebDashboard:
         return f"""
         {_flash(request)}
         <div class="card">
-          <h2>{html.escape(d["title"] or "—")}{sub}</h2>
+          <h2>{_media_title_link(d["title"] or "—", d["media_type"], d["tmdb_id"])}{sub}</h2>
           <p class="muted small">Managed by <strong>{html.escape(inst.label)}</strong>{flag} · {mono}</p>
           {file_html}
         </div>
@@ -2382,6 +2399,42 @@ def _log_options(current: str) -> str:
     return out
 
 
+def _anchor(label: str, url: str | None) -> str:
+    """HTML link when a URL is known, otherwise escaped plain text."""
+    escaped = html.escape(label)
+    if not url:
+        return escaped
+    return (
+        f'<a href="{html.escape(url)}" target="_blank" rel="noopener">'
+        f"{escaped}</a>"
+    )
+
+
+def _media_title_link(title: str, media_type: str | None, tmdb_id: int | None) -> str:
+    """Title cell/heading linked to its TMDB movie or show page."""
+    return _anchor(title, tmdb_url(media_type, tmdb_id))
+
+
+def _seasons_html(
+    seasons: str | None, media_type: str | None, tmdb_id: int | None
+) -> str:
+    """Dedicated season links for a tracked request's comma-separated seasons."""
+    if not seasons:
+        return ""
+    if seasons == "all":
+        return _anchor("All seasons", tmdb_url(media_type, tmdb_id))
+    links = []
+    for part in seasons.split(","):
+        part = part.strip()
+        if not part.isdigit():
+            continue
+        number = int(part)
+        links.append(
+            _anchor(f"Season {number}", tmdb_season_url(tmdb_id, number))
+        )
+    return ", ".join(links) or html.escape(seasons)
+
+
 def _status_badge(tracked) -> str:  # type: ignore[no-untyped-def]
     if tracked.notified_available or tracked.media_status == STATUS_AVAILABLE:
         return '<span class="badge ok">Available</span>'
@@ -2416,13 +2469,24 @@ def _render_activity_detail(tracked, summary, detail) -> str:  # type: ignore[no
 
     if summary is not None:
         add("Released", html.escape(summary.release_date or ""))
-        if summary.runtime:
-            add("Runtime", f"{summary.runtime} min")
+        rating = rating_text(summary.vote_average, summary.vote_count)
+        add("Rating", html.escape(rating) if rating else None)
+        add("Runtime", runtime_text(summary.runtime))
         if summary.genres:
             add("Genres", html.escape(", ".join(summary.genres)))
+        if summary.director:
+            add("Director", html.escape(summary.director))
+        if summary.creators:
+            add("Created by", html.escape(", ".join(summary.creators)))
+        if summary.top_cast:
+            add("Starring", html.escape(", ".join(summary.top_cast)))
     if tracked.media_type == "tv" and tracked.seasons:
-        seasons = "All seasons" if tracked.seasons == "all" else f"Seasons {html.escape(tracked.seasons)}"
-        add("Requested", seasons)
+        add(
+            "Seasons",
+            _seasons_html(
+                tracked.seasons, tracked.media_type, tracked.tmdb_id
+            ),
+        )
     if detail is not None:
         instance = detail.get("instance")
         location = html.escape(instance.label) if instance is not None else ""
@@ -2433,11 +2497,9 @@ def _render_activity_detail(tracked, summary, detail) -> str:  # type: ignore[no
             add("Size on disk", _fmt_size(detail["size"]))
         if detail.get("quality"):
             add("Quality", html.escape(str(detail["quality"])))
-    kind = "tv" if tracked.media_type == "tv" else "movie"
     add(
         "TMDB",
-        f'<a href="https://www.themoviedb.org/{kind}/{tracked.tmdb_id}" '
-        f'target="_blank" rel="noopener">#{tracked.tmdb_id}</a>',
+        _anchor(f"#{tracked.tmdb_id}", tmdb_url(tracked.media_type, tracked.tmdb_id)),
     )
 
     overview = ""

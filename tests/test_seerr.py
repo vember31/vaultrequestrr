@@ -130,6 +130,34 @@ async def test_search_dedupes_across_pages():
     assert [r.tmdb_id for r in results] == [7, 8]  # 7 not repeated
 
 
+@pytest.mark.asyncio
+async def test_search_includes_tmdb_rating_metadata():
+    payload = {
+        "results": [
+            {
+                "id": 603,
+                "mediaType": "movie",
+                "title": "The Matrix",
+                "voteAverage": 8.2,
+                "voteCount": 24500,
+            }
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = make_client(handler)
+    try:
+        results = await client.search("matrix", "movie")
+    finally:
+        await client.aclose()
+
+    assert results[0].tmdb_id == 603
+    assert results[0].vote_average == 8.2
+    assert results[0].vote_count == 24500
+
+
 TV_DETAILS_PAYLOAD = {
     "id": 94605,
     "name": "Invincible",
@@ -142,6 +170,12 @@ TV_DETAILS_PAYLOAD = {
     "numberOfSeasons": 3,
     "numberOfEpisodes": 24,
     "episodeRunTime": [45],
+    "lastAirDate": "2025-03-13",
+    "voteAverage": 8.7,
+    "voteCount": 1234,
+    "tagline": "You can't save the world alone.",
+    "createdBy": [{"name": "Robert Kirkman"}],
+    "credits": {"cast": [{"name": "Steven Yeun"}, {"name": "J.K. Simmons"}]},
     "externalIds": {"tvdbId": 12345, "imdbId": "tt6741278"},
     "mediaInfo": {
         "seasons": [
@@ -223,6 +257,12 @@ async def test_media_summary_includes_external_ids_and_networks():
     assert summary.imdb_id == "tt6741278"
     assert summary.number_of_seasons == 3
     assert summary.number_of_episodes == 24
+    assert summary.vote_average == 8.7
+    assert summary.vote_count == 1234
+    assert summary.tagline == "You can't save the world alone."
+    assert summary.creators == ["Robert Kirkman"]
+    assert summary.top_cast == ["Steven Yeun", "J.K. Simmons"]
+    assert summary.last_air_date == "2025-03-13"
 
 
 # -- create_request body ---------------------------------------------------

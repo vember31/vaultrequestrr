@@ -18,6 +18,14 @@ from discord.ext import commands
 
 from ..approvals import build_approval_embeds, build_approval_view
 from ..linking import LinkStatus
+from ..presentation import (
+    rating_text,
+    runtime_text,
+    season_link,
+    seasons_label,
+    title_link,
+    tmdb_url,
+)
 from ..request_cards import (
     remember_interaction_message,
     remember_request_message,
@@ -700,7 +708,15 @@ class ResultSelectView(discord.ui.View):
     def _render(self) -> None:
         self.clear_items()
         page_results = self._page_results()
-        self.add_item(ResultSelect(self._cog, self._media_type, page_results, anime=self._anime))
+        self.add_item(
+            ResultSelect(
+                self._cog,
+                self._media_type,
+                page_results,
+                anime=self._anime,
+                start=self._page * RESULTS_PER_PAGE,
+            )
+        )
         if len(self._results) > RESULTS_PER_PAGE:
             self.add_item(_PageButton(-1, "◀ Prev", disabled=self._page == 0))
             self.add_item(_PageButton(+1, "Next ▶", disabled=self._page >= self._max_page))
@@ -734,7 +750,7 @@ class _PageButton(discord.ui.Button):
 class ResultSelect(discord.ui.Select):
     def __init__(
         self, cog: RequestCog, media_type: str, results: list[SearchResult],
-        *, anime: bool = False,
+        *, anime: bool = False, start: int = 0,
     ) -> None:
         self._cog = cog
         self._media_type = media_type
@@ -751,16 +767,28 @@ class ResultSelect(discord.ui.Select):
 
         self._results = {str(r.tmdb_id): r for r in results}
         options = []
-        for r in results:
+        for offset, r in enumerate(results):
+            # Keep the dropdown numbers in step with the numbered preview
+            # embeds (548 is the first result on page two, etc.).
+            number = start + offset + 1
             emoji, status_text = _status_emoji_text(r.status)
             if r.requested and not r.available:
                 status_text = f"{status_text} — Notify me available"
             description = " · ".join(
-                part for part in (status_text, _truncate(r.overview or "", 80)) if part
+                part
+                for part in (
+                    rating_text(r.vote_average, r.vote_count),
+                    status_text,
+                    _truncate(r.overview or "", 80),
+                )
+                if part
             )
             options.append(
                 discord.SelectOption(
-                    label=_truncate(f"{r.title}" + (f" ({r.year})" if r.year else ""), 100),
+                    label=_truncate(
+                        f"{number}. {r.title}" + (f" ({r.year})" if r.year else ""),
+                        100,
+                    ),
                     value=str(r.tmdb_id),
                     description=_truncate(description, 100) or None,
                     emoji=emoji,
@@ -841,7 +869,7 @@ class SeasonSelectView(discord.ui.View):
                 if self._all <= self._available:
                     return (
                         "All seasons available",
-                        "Every season is already available on your server.",
+                        "Every season is already available on Plex.",
                     )
                 return (
                     "All seasons requested",
@@ -876,7 +904,7 @@ class SeasonSelectView(discord.ui.View):
                 )
             return (
                 "Already available",
-                "The selected season(s) are already available on your server.",
+                "The selected season(s) are already available on Plex.",
             )
         if requested:
             return (
@@ -905,7 +933,7 @@ class SeasonSelectView(discord.ui.View):
         if self.allow_all and self._all and self._all <= settled:
             self.request.disabled = True
             if self._all <= self._available:
-                self.request.label = "All seasons available"
+                self.request.label = "All seasons on Plex"
             elif self._all <= self._requested:
                 self.request.label = "All seasons requested"
             else:
@@ -916,7 +944,7 @@ class SeasonSelectView(discord.ui.View):
                 self.request.label = "Request"
             elif not missing:
                 if selected <= self._available:
-                    self.request.label = "Already available"
+                    self.request.label = "Available on Plex"
                 elif selected <= self._requested:
                     self.request.label = "Already requested"
                 else:
@@ -1051,7 +1079,7 @@ class ConfirmView(discord.ui.View):
         if self._result.available:
             note = (
                 "Already available",
-                "This title is already available on your server.",
+                "This title is already available on Plex.",
             )
         elif self._result.requested:
             note = (
@@ -1154,7 +1182,17 @@ def _result_preview_embeds(
         if result.requested and not result.available:
             status_text = f"{status_text} — Notify me available"
         kind = "📺 TV show" if result.media_type == "tv" else "🎬 Movie"
-        lines = [" · ".join(part for part in (kind, status_text) if part)]
+        lines = [
+            " · ".join(
+                part
+                for part in (
+                    kind,
+                    rating_text(result.vote_average, result.vote_count),
+                    status_text,
+                )
+                if part
+            )
+        ]
         if result.overview:
             lines.append(_truncate(result.overview, 180))
         title = _truncate(
@@ -1163,6 +1201,7 @@ def _result_preview_embeds(
         )
         embed = discord.Embed(
             title=title,
+            url=tmdb_url(result.media_type, result.tmdb_id),
             description="\n".join(lines),
             color=_status_color(result.status),
         )
@@ -1177,18 +1216,23 @@ def _media_embed(
 ) -> discord.Embed:
     title = result.title + (f" ({result.year})" if result.year else "")
     embed = discord.Embed(
-        title=title, description=_truncate(result.overview or "", 400) or None
+        title=title,
+        url=tmdb_url(result.media_type, result.tmdb_id),
+        description=_truncate(result.overview or "", 400) or None,
     )
     if result.poster_url:
         embed.set_thumbnail(url=result.poster_url)
     embed.add_field(name="Type", value=_media_kind(result.media_type), inline=True)
+    rating = rating_text(result.vote_average, result.vote_count)
+    if rating:
+        embed.add_field(name="Rating", value=rating, inline=True)
     _emoji, status_text = _status_emoji_text(result.status)
     if status_text:
         embed.add_field(name="Seerr status", value=status_text, inline=True)
     if note is not None:
         embed.add_field(name=note[0], value=note[1], inline=False)
     if result.available:
-        embed.set_footer(text="Already available on your server")
+        embed.set_footer(text="Already available on Plex")
     elif result.requested:
         embed.set_footer(text="Already requested")
     return embed
@@ -1222,13 +1266,18 @@ def _season_picker_embed(
     title = result.title + (f" ({result.year})" if result.year else "")
     overview = details.overview or result.overview
     embed = discord.Embed(
-        title=title, description=_truncate(overview or "", 500) or None
+        title=title,
+        url=tmdb_url(result.media_type, result.tmdb_id),
+        description=_truncate(overview or "", 500) or None,
     )
     poster = details.poster_url or result.poster_url
     if poster:
         embed.set_thumbnail(url=poster)
 
     embed.add_field(name="Type", value="📺 TV show", inline=True)
+    rating = rating_text(details.vote_average, details.vote_count)
+    if rating:
+        embed.add_field(name="Rating", value=rating, inline=True)
     _emoji, status_text = _status_emoji_text(result.status)
     if status_text:
         embed.add_field(name="Seerr status", value=status_text, inline=True)
@@ -1256,12 +1305,12 @@ def _season_picker_embed(
     if details.number_of_episodes:
         series_bits.append(f"{details.number_of_episodes} episodes")
     embed.add_field(name="Series", value=" · ".join(series_bits), inline=True)
-
-    guide = _season_guide(details)
-    if guide:
+    if details.last_air_date:
         embed.add_field(
-            name="Season guide", value=_truncate(guide, 1024), inline=False
+            name="Last aired", value=details.last_air_date[:10], inline=True
         )
+
+    _add_season_guide(embed, details)
     if note is not None:
         embed.add_field(name=note[0], value=note[1], inline=False)
 
@@ -1272,29 +1321,70 @@ def _season_picker_embed(
     return embed
 
 
-def _season_guide(details: TvDetails) -> str:
-    lines: list[str] = []
-    shown = 0
-    for season in details.seasons:
-        if shown >= 12:
-            lines.append(f"…and {len(details.seasons) - shown} more")
-            break
-        emoji, status_text = _season_emoji_text(season)
+def _add_season_guide(embed: discord.Embed, details: TvDetails) -> None:
+    """Render the seasons as three inline columns (a Discord-sized table).
+
+    Each season name links to its TMDB season page, while the Details/Status
+    columns keep episode counts, air dates and availability aligned per row.
+    Starting with a full-width heading also forces the three columns onto a
+    fresh row instead of sharing one with the metadata above.
+    """
+    if not details.seasons:
+        return
+
+    shown = details.seasons[:12]
+    season_cells: list[str] = []
+    detail_cells: list[str] = []
+    status_cells: list[str] = []
+    for season in shown:
         name = season.name or f"Season {season.season_number}"
+        season_cells.append(
+            season_link(season.season_number, details.tmdb_id, name=name)
+        )
         bits: list[str] = []
         if season.episode_count:
             bits.append(
-                f"{season.episode_count} episode"
+                f"{season.episode_count} ep"
                 + ("" if season.episode_count == 1 else "s")
             )
         if season.air_date:
             bits.append(season.air_date[:10])
-        if status_text:
-            bits.append(status_text)
-        suffix = f" — {' · '.join(bits)}" if bits else ""
-        lines.append(f"{emoji or '•'} **{name}**{suffix}")
-        shown += 1
-    return "\n".join(lines)
+        detail_cells.append(" · ".join(bits) or "—")
+        emoji, status_text = _season_emoji_text(season)
+        status_cells.append(
+            f"{emoji} {status_text}" if emoji and status_text else "—"
+        )
+
+    hidden = len(details.seasons) - len(shown)
+    if hidden:
+        season_cells.append(f"…and {hidden} more")
+        detail_cells.append("…")
+        status_cells.append("…")
+
+    embed.add_field(
+        name="Season guide",
+        value=(
+            "Tap a season to open it on TMDB."
+            if details.tmdb_id
+            else "Seasons on Seerr / Plex."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Season",
+        value=_truncate("\n".join(season_cells), 1024),
+        inline=True,
+    )
+    embed.add_field(
+        name="Details",
+        value=_truncate("\n".join(detail_cells), 1024),
+        inline=True,
+    )
+    embed.add_field(
+        name="Status",
+        value=_truncate("\n".join(status_cells), 1024),
+        inline=True,
+    )
 
 
 def _season_numbers_from_created(
@@ -1339,12 +1429,14 @@ def _public_request_embeds(
         embeds.append(banner)
         body = discord.Embed(
             title=title,
+            url=tmdb_url(result.media_type, result.tmdb_id),
             description=_truncate(overview or "", 500) or None,
             color=color,
         )
     else:
         body = discord.Embed(
             title=f"{heading} — {title}",
+            url=tmdb_url(result.media_type, result.tmdb_id),
             description=_truncate(overview or "", 500) or None,
             color=color,
         )
@@ -1356,9 +1448,9 @@ def _public_request_embeds(
     )
     body.add_field(name="Status", value=status, inline=False)
     _add_media_metadata(body, result, summary)
-    seasons_label = _seasons_label(seasons)
-    if seasons_label:
-        body.add_field(name="Seasons", value=seasons_label, inline=True)
+    season_text = seasons_label(seasons, result.media_type, result.tmdb_id)
+    if season_text:
+        body.add_field(name="Seasons", value=season_text, inline=True)
     if routed_anime:
         body.add_field(name="Library", value="🎌 Anime", inline=False)
     _add_links(body, result, summary, seerr_url)
@@ -1398,21 +1490,23 @@ def _success_embeds(
         embeds.append(banner)
         body = discord.Embed(
             title=title,
+            url=tmdb_url(result.media_type, result.tmdb_id),
             description=_truncate(overview or "", 500) or None,
             color=color,
         )
     else:
         body = discord.Embed(
             title=f"{heading} — {title}",
+            url=tmdb_url(result.media_type, result.tmdb_id),
             description=_truncate(overview or "", 500) or None,
             color=color,
         )
 
     body.add_field(name="Status", value=status_value, inline=False)
     _add_media_metadata(body, result, summary)
-    seasons_label = _seasons_label(seasons)
-    if seasons_label:
-        body.add_field(name="Seasons", value=seasons_label, inline=True)
+    season_text = seasons_label(seasons, result.media_type, result.tmdb_id)
+    if season_text:
+        body.add_field(name="Seasons", value=season_text, inline=True)
     if routed_anime:
         body.add_field(name="Library", value="🎌 Anime", inline=False)
     _add_links(body, result, summary, seerr_url)
@@ -1431,6 +1525,15 @@ def _add_media_metadata(
     if summary is None:
         return
 
+    rating = rating_text(summary.vote_average, summary.vote_count)
+    if rating:
+        embed.add_field(name="Rating", value=rating, inline=True)
+    if summary.tagline:
+        embed.add_field(
+            name="Tagline",
+            value=f"*{_truncate(summary.tagline, 256)}*",
+            inline=False,
+        )
     if summary.networks:
         label = "Network" if result.media_type == "tv" else "Studio"
         embed.add_field(
@@ -1444,9 +1547,10 @@ def _add_media_metadata(
     if summary.release_date:
         label = "First aired" if result.media_type == "tv" else "Released"
         embed.add_field(name=label, value=summary.release_date[:10], inline=True)
-    if summary.runtime:
+    runtime = runtime_text(summary.runtime)
+    if runtime:
         label = "Episode runtime" if result.media_type == "tv" else "Runtime"
-        embed.add_field(name=label, value=f"{summary.runtime} min", inline=True)
+        embed.add_field(name=label, value=runtime, inline=True)
     if summary.genres:
         embed.add_field(
             name="Genres",
@@ -1458,6 +1562,25 @@ def _add_media_metadata(
         if summary.number_of_episodes:
             series += f" · {summary.number_of_episodes} episodes"
         embed.add_field(name="Series", value=series, inline=True)
+    if result.media_type == "tv":
+        if summary.creators:
+            embed.add_field(
+                name="Created by",
+                value=_truncate(", ".join(summary.creators[:2]), 1024),
+                inline=True,
+            )
+        if summary.last_air_date:
+            embed.add_field(
+                name="Last aired", value=summary.last_air_date[:10], inline=True
+            )
+    elif summary.director:
+        embed.add_field(name="Director", value=summary.director, inline=True)
+    if summary.top_cast:
+        embed.add_field(
+            name="Starring",
+            value=_truncate(", ".join(summary.top_cast[:3]), 1024),
+            inline=True,
+        )
 
 
 def _add_links(
@@ -1478,9 +1601,7 @@ def _add_links(
         )
     if summary is not None and summary.imdb_id:
         links.append(f"[IMDb](https://www.imdb.com/title/{summary.imdb_id}/)")
-    links.append(
-        f"[TMDB](https://www.themoviedb.org/{kind}/{result.tmdb_id})"
-    )
+    links.append(f"[TMDB]({tmdb_url(result.media_type, result.tmdb_id)})")
     embed.add_field(name="Links", value=" · ".join(links), inline=False)
 
 
@@ -1495,15 +1616,6 @@ def _request_footer(request_id: int | None, *, now: datetime | None = None) -> s
 
 def _media_kind(media_type: str) -> str:
     return "📺 TV show" if media_type == "tv" else "🎬 Movie"
-
-
-def _seasons_label(seasons: list[int] | str | None) -> str | None:
-    if isinstance(seasons, list) and seasons:
-        noun = "Season" if len(seasons) == 1 else "Seasons"
-        return f"{noun} {', '.join(str(s) for s in seasons)}"
-    if seasons == "all":
-        return "All seasons"
-    return None
 
 
 def _seerr_url(bot) -> str | None:  # type: ignore[no-untyped-def]
@@ -1528,21 +1640,21 @@ def _status_color(status: int | None) -> discord.Color:
 
 def _status_emoji_text(status: int | None) -> tuple[str | None, str | None]:
     if status == STATUS_AVAILABLE:
-        return "✅", "Available"
+        return "✅", "Available on Plex"
     if status == STATUS_PARTIALLY_AVAILABLE:
-        return "🟡", "Partially available"
+        return "🟡", "Partially available on Plex"
     if status == STATUS_PROCESSING:
         return "⏳", "Processing"
     if status == STATUS_PENDING:
-        return "🕒", "Requested"
+        return "🕒", "Already requested"
     return None, None
 
 
 def _season_emoji_text(season: SeasonInfo) -> tuple[str | None, str | None]:
     if season.available:
-        return "✅", "Available"
+        return "✅", "Available on Plex"
     if season.requested:
-        return "🕒", "Requested"
+        return "🕒", "Already requested"
     return None, None
 
 
@@ -1559,10 +1671,17 @@ def _my_requests_embed(rows) -> discord.Embed:  # type: ignore[no-untyped-def]
     embed = discord.Embed(title="Your recent requests", color=discord.Color.blurple())
     lines = []
     for tracked in rows:
-        title = tracked.title or f"Request #{tracked.request_id}"
+        title = title_link(
+            tracked.title or f"Request #{tracked.request_id}",
+            tracked.media_type,
+            tracked.tmdb_id,
+        )
         if tracked.media_type == "tv" and tracked.seasons:
-            seasons = "all seasons" if tracked.seasons == "all" else f"seasons {tracked.seasons}"
-            title = f"{title} ({seasons})"
+            season_text = seasons_label(
+                tracked.seasons, tracked.media_type, tracked.tmdb_id
+            )
+            if season_text:
+                title = f"{title} ({season_text})"
         kind = "📺" if tracked.media_type == "tv" else "🎬"
         lines.append(f"{kind} **{title}** — {_tracked_status_line(tracked)}")
     embed.description = "\n".join(lines)

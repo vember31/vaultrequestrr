@@ -3,7 +3,11 @@ from types import SimpleNamespace
 import discord
 import pytest
 
-from vaultrequestrr.approvals import act_on, build_approval_view
+from vaultrequestrr.approvals import (
+    act_on,
+    build_approval_embeds,
+    build_approval_view,
+)
 from vaultrequestrr.notifications import NotificationService
 from vaultrequestrr.seerr import REQUEST_APPROVED, REQUEST_DECLINED, SeerrError
 from vaultrequestrr.store import LinkStore
@@ -198,6 +202,28 @@ async def test_notify_pending_approval_dms_admins_and_posts_channel(store):
     assert len(bot.channel_sink) == 1  # and posted to the channel
     # the DM carried an actionable view
     assert all(v is not None for _u, _t, v in bot.sent)
+
+
+@pytest.mark.asyncio
+async def test_approval_embeds_link_title_and_seasons(store):
+    bot = FakeBot(store, FakeSeerr())
+
+    embeds = await build_approval_embeds(
+        bot,
+        media_type="tv",
+        tmdb_id=1396,
+        title="Breaking Bad",
+        requester_label="Neo",
+        seasons="1,2",
+    )
+
+    body = embeds[-1]
+    assert body.url == "https://www.themoviedb.org/tv/1396"
+    fields = {field.name: field.value for field in body.fields}
+    assert fields["Seasons"] == (
+        "[Season 1](https://www.themoviedb.org/tv/1396/season/1), "
+        "[Season 2](https://www.themoviedb.org/tv/1396/season/2)"
+    )
 
 
 def test_build_approval_view_has_two_buttons():

@@ -363,6 +363,10 @@ async def test_activity_shows_seerr_id_with_discord_hover(client):
     assert ">alice<" in body                   # Seerr account name shown, not the raw id
     assert "Discord ID: 999 · Seerr #7" in body  # ids revealed on hover
     assert 'class="detailtoggle" data-id="1"' in body  # per-row details control
+    assert (
+        '<a href="https://www.themoviedb.org/movie/603"' in body
+        and "The Matrix</a>" in body
+    )  # title links to TMDB
 
 
 @pytest.mark.asyncio

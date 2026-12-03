@@ -100,13 +100,18 @@ and quality-of-life features listed below.
    - The inbound Seerr webhook still checks `WEBHOOK_SECRET`.
 
 9. **Discord request UX.**
-   - Search results include poster/metadata preview embeds alongside the select.
-   - The TV picker shows season episode counts/air dates/status; with
-     `ALLOW_ALL_SEASONS=false` it is single-select (one season per request).
+   - Search results include numbered poster/metadata preview embeds; the select
+     uses the same numbers so a dropdown entry maps to its preview.
+   - The TV picker shows a three-column season guide (linked season, episode
+     counts/air dates, Plex/Seerr status); with `ALLOW_ALL_SEASONS=false` it is
+     single-select (one season per request).
+   - Titles are linked to their TMDB page across request cards, DMs, approval/
+     issue cards and the dashboard. TV seasons link to their TMDB season pages.
    - Already-requested titles explain that Request is disabled and **Notify me**
      subscribes to the existing request.
-   - Confirmation/announcement cards show overview, network, show status,
-     genres, Seerr/TVDB/TMDB links and a `Seerr request #…` footer.
+   - Confirmation/announcement cards show overview, rating, runtime, network,
+     show status, genres, director/cast, Seerr/TVDB/TMDB links and a
+     `Seerr request #…` footer.
 
 ## Repository map
 
@@ -120,6 +125,8 @@ and quality-of-life features listed below.
   availability/decline DMs, subscriptions, fan-out.
 - `vaultrequestrr/request_cards.py` — remembers public request confirmation/
   announcement messages and syncs Pending/Downloading/Now available status.
+- `vaultrequestrr/presentation.py` — shared TMDB title/season links plus rating
+  and runtime formatting for Discord cards and the dashboard.
 - `vaultrequestrr/store.py` — SQLite/PostgreSQL abstraction and all persistence.
 - `vaultrequestrr/seerr.py` — Seerr API client (requests, media refs, users,
   notification settings, issues, quotas).

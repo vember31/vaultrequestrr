@@ -13,15 +13,15 @@ from vaultrequestrr.seerr import (
 
 
 def test_status_emoji_text():
-    assert _status_emoji_text(STATUS_AVAILABLE) == ("✅", "Available")
+    assert _status_emoji_text(STATUS_AVAILABLE) == ("✅", "Available on Plex")
     assert _status_emoji_text(STATUS_PROCESSING)[1] == "Processing"
-    assert _status_emoji_text(STATUS_PENDING)[1] == "Requested"
+    assert _status_emoji_text(STATUS_PENDING)[1] == "Already requested"
     assert _status_emoji_text(None) == (None, None)
 
 
 def test_season_emoji_text():
-    assert _season_emoji_text(SeasonInfo(1, available=True))[1] == "Available"
-    assert _season_emoji_text(SeasonInfo(2, requested=True))[1] == "Requested"
+    assert _season_emoji_text(SeasonInfo(1, available=True))[1] == "Available on Plex"
+    assert _season_emoji_text(SeasonInfo(2, requested=True))[1] == "Already requested"
     assert _season_emoji_text(SeasonInfo(3)) == (None, None)
 
 

@@ -66,6 +66,31 @@ def test_result_view_paginates():
     assert v.preview_embeds()[0].title.startswith("57. ")
 
 
+def test_result_select_labels_match_embedded_numbers():
+    v = ResultSelectView(None, "movie", _results(10))
+    sel = next(c for c in v.children if isinstance(c, ResultSelect))
+    assert [o.label for o in sel.options][:2] == ["1. M0 (2020)", "2. M1 (2020)"]
+
+    v._page = 1
+    v._render()
+    sel = next(c for c in v.children if isinstance(c, ResultSelect))
+    # Page two continues the numbering the preview embeds use.
+    assert sel.options[0].label == "9. M8 (2020)"
+    assert sel.options[-1].label == "10. M9 (2020)"
+
+
+def test_result_preview_links_title_and_shows_rating():
+    result = SearchResult(
+        "movie", 603, "The Matrix", "1999", "A hacker discovers reality.",
+        None, None, vote_average=8.2, vote_count=24500,
+    )
+
+    embed = _result_preview_embeds([result])[0]
+
+    assert embed.url == "https://www.themoviedb.org/movie/603"
+    assert "⭐ 8.2/10 (24,500 votes)" in embed.description
+
+
 def test_result_previews_include_poster_status_and_overview():
     results = [
         SearchResult(
@@ -126,7 +151,7 @@ def test_season_view_disabled_when_all_available():
     details = TvDetails(3, "Show", [SeasonInfo(1, available=True), SeasonInfo(2, available=True)])
     v = SeasonSelectView(None, _tv(), details)
     assert v.request.disabled
-    assert v.request.label == "All seasons available"
+    assert v.request.label == "All seasons on Plex"
 
 
 def test_season_view_enabled_with_some_missing():
@@ -229,7 +254,7 @@ def test_season_picker_embed_shows_season_metadata():
         3,
         "Invincible",
         [
-            SeasonInfo(1, "Season 1", episode_count=8, air_date="2021-03-26"),
+            SeasonInfo(1, "Season 1", available=True, episode_count=8, air_date="2021-03-26"),
             SeasonInfo(2, "Season 2", requested=True, episode_count=8, air_date="2023-11-03"),
         ],
         overview="A teenager becomes a hero.",
@@ -239,18 +264,28 @@ def test_season_picker_embed_shows_season_metadata():
         genres=["Animation", "Drama"],
         number_of_seasons=2,
         number_of_episodes=16,
+        vote_average=8.7,
+        vote_count=1234,
+        last_air_date="2025-03-13",
     )
     v = SeasonSelectView(None, _tv(), details)
     embed = v.build_embed()
 
     assert embed.thumbnail.url.endswith("poster.jpg")
+    assert embed.url == "https://www.themoviedb.org/tv/3"
     assert "A teenager becomes a hero." in embed.description
     fields = {field.name: field.value for field in embed.fields}
     assert fields["Network"] == "Prime Video"
     assert fields["Show status"] == "Returning Series"
-    assert "8 episodes" in fields["Season guide"]
-    assert "2021-03-26" in fields["Season guide"]
-    assert "Requested" in fields["Season guide"]
+    assert fields["Rating"] == "⭐ 8.7/10 (1,234 votes)"
+    assert fields["Last aired"] == "2025-03-13"
+    assert "Tap a season" in fields["Season guide"]
+    assert fields["Season"] == (
+        "[Season 1](https://www.themoviedb.org/tv/3/season/1)\n"
+        "[Season 2](https://www.themoviedb.org/tv/3/season/2)"
+    )
+    assert fields["Details"] == "8 eps · 2021-03-26\n8 eps · 2023-11-03"
+    assert fields["Status"] == "✅ Available on Plex\n🕒 Already requested"
     assert "2 seasons · 16 episodes" == fields["Series"]
 
 
@@ -297,6 +332,9 @@ def test_success_embeds_show_metadata_and_links():
         tvdb_id=12345,
         number_of_seasons=3,
         number_of_episodes=24,
+        vote_average=8.7,
+        vote_count=1234,
+        tagline="You can't save the world alone.",
     )
 
     embeds = _success_embeds(
@@ -312,12 +350,17 @@ def test_success_embeds_show_metadata_and_links():
     assert embeds[0].image.url.endswith("poster.jpg")
     body = embeds[-1]
     assert body.title == "Invincible (2021)"
+    assert body.url == "https://www.themoviedb.org/tv/94605"
     assert "Mark Grayson" in body.description
     fields = {field.name: field.value for field in body.fields}
     assert fields["Type"] == "📺 TV show"
     assert fields["Network"] == "Prime Video"
     assert fields["Show status"] == "Returning Series"
-    assert fields["Seasons"] == "Season 2"
+    assert fields["Rating"] == "⭐ 8.7/10 (1,234 votes)"
+    assert fields["Tagline"] == "*You can't save the world alone.*"
+    assert fields["Seasons"] == (
+        "[Season 2](https://www.themoviedb.org/tv/94605/season/2)"
+    )
     assert fields["Status"] == "⏳ Pending"
     assert "thetvdb.com" in fields["Links"]
     assert "http://seerr:5055/tv/94605" in fields["Links"]
@@ -346,5 +389,7 @@ def test_my_requests_embed_renders_statuses():
     assert "✅ Now available" in desc and "Avail" in desc
     assert "📥 Downloading" in desc
     assert "🚫 Not available" in desc
-    assert "Show (all seasons)" in desc
+    assert "[Show](https://www.themoviedb.org/tv/1)" in desc
+    assert "[All seasons](https://www.themoviedb.org/tv/1)" in desc
     assert "⏳ Pending" in desc  # the pending TV show
+    assert "[Avail](https://www.themoviedb.org/movie/1)" in desc

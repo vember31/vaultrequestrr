@@ -207,6 +207,11 @@ async def test_submit_confirmation_uses_rich_metadata():
         tvdb_id=12345,
         number_of_seasons=3,
         number_of_episodes=24,
+        vote_average=8.7,
+        vote_count=1234,
+        creators=["Robert Kirkman"],
+        top_cast=["Steven Yeun", "J.K. Simmons"],
+        last_air_date="2025-03-13",
     )
     seerr = FakeSeerr(quota=_quota(3), summary=summary)
     cog = _cog(seerr, FakeStore())
@@ -218,9 +223,15 @@ async def test_submit_confirmation_uses_rich_metadata():
     body = inter.edits[-1]["embeds"][-1]
     fields = {field.name: field.value for field in body.fields}
     assert body.title == "Invincible (2021)"
+    assert body.url == "https://www.themoviedb.org/tv/94605"
     assert fields["Network"] == "Prime Video"
     assert fields["Show status"] == "Returning Series"
-    assert fields["Seasons"] == "Season 2"
+    assert fields["Rating"] == "⭐ 8.7/10 (1,234 votes)"
+    assert fields["Created by"] == "Robert Kirkman"
+    assert fields["Starring"] == "Steven Yeun, J.K. Simmons"
+    assert fields["Seasons"] == (
+        "[Season 2](https://www.themoviedb.org/tv/94605/season/2)"
+    )
     assert "thetvdb.com" in fields["Links"]
     assert "Seerr request #77" in body.footer.text
 

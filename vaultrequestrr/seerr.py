@@ -68,6 +68,9 @@ class SearchResult:
     poster_url: str | None
     status: int | None
     media_id: int | None = None  # internal Seerr media DB id (mediaInfo.id), if in library
+    # TMDB rating metadata, when the search payload includes it.
+    vote_average: float | None = None
+    vote_count: int | None = None
 
     @property
     def in_library(self) -> bool:
@@ -133,6 +136,9 @@ class TvDetails:
     number_of_seasons: int | None = None
     number_of_episodes: int | None = None
     tvdb_id: int | None = None
+    vote_average: float | None = None
+    vote_count: int | None = None
+    last_air_date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +159,13 @@ class MediaSummary:
     imdb_id: str | None = None
     number_of_seasons: int | None = None
     number_of_episodes: int | None = None
+    vote_average: float | None = None
+    vote_count: int | None = None
+    tagline: str | None = None
+    director: str | None = None
+    creators: list[str] = field(default_factory=list)
+    top_cast: list[str] = field(default_factory=list)
+    last_air_date: str | None = None
 
 
 @dataclass(frozen=True)
@@ -486,6 +499,9 @@ class SeerrClient:
             number_of_seasons=_optional_int(data.get("numberOfSeasons")),
             number_of_episodes=_optional_int(data.get("numberOfEpisodes")),
             tvdb_id=_optional_int(external.get("tvdbId")),
+            vote_average=_optional_float(data.get("voteAverage")),
+            vote_count=_optional_int(data.get("voteCount")),
+            last_air_date=data.get("lastAirDate") or None,
         )
 
     async def get_media_requests(
@@ -579,6 +595,32 @@ class SeerrClient:
             providers = data.get("productionCompanies") or []
         poster = data.get("posterPath")
         external = data.get("externalIds") or {}
+        credits = data.get("credits") or {}
+        crew = credits.get("crew") or []
+        cast = credits.get("cast") or []
+        # TMDB credits are only present when Seerr appended them, so every
+        # lookup here is optional. Movies use the Director crew entry; TV uses
+        # the show's createdBy list instead.
+        director = next(
+            (
+                person.get("name")
+                for person in crew
+                if isinstance(person, dict)
+                and person.get("job") == "Director"
+                and person.get("name")
+            ),
+            None,
+        )
+        creators = [
+            person.get("name")
+            for person in (data.get("createdBy") or [])
+            if isinstance(person, dict) and person.get("name")
+        ][:2]
+        top_cast = [
+            person.get("name")
+            for person in cast
+            if isinstance(person, dict) and person.get("name")
+        ][:3]
         return MediaSummary(
             media_type=media_type,
             tmdb_id=tmdb_id,
@@ -600,6 +642,13 @@ class SeerrClient:
             imdb_id=external.get("imdbId") or data.get("imdbId") or None,
             number_of_seasons=_optional_int(data.get("numberOfSeasons")),
             number_of_episodes=_optional_int(data.get("numberOfEpisodes")),
+            vote_average=_optional_float(data.get("voteAverage")),
+            vote_count=_optional_int(data.get("voteCount")),
+            tagline=data.get("tagline") or None,
+            director=director,
+            creators=creators,
+            top_cast=top_cast,
+            last_air_date=data.get("lastAirDate") or None,
         )
 
     async def get_quota(self, user_id: int) -> UserQuota:
@@ -980,6 +1029,16 @@ def _optional_int(value: object) -> int | None:
         return None
 
 
+def _optional_float(value: object) -> float | None:
+    """Return a float for numeric API values; tolerate strings and nulls."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def _to_search_result(raw: dict[str, Any]) -> SearchResult:
     media_type = raw.get("mediaType")
     media_info = raw.get("mediaInfo") or {}
@@ -994,6 +1053,8 @@ def _to_search_result(raw: dict[str, Any]) -> SearchResult:
         poster_url=f"https://image.tmdb.org/t/p/w500{poster}" if poster else None,
         status=media_info.get("status"),
         media_id=media_info.get("id"),
+        vote_average=_optional_float(raw.get("voteAverage")),
+        vote_count=_optional_int(raw.get("voteCount")),
     )
 
 

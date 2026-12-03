@@ -184,6 +184,9 @@ async def test_notifies_on_available(store):
     # remaining-quota reminder.
     banner, body = bot.embeds
     assert banner.image.url == "https://image.tmdb.org/t/p/w500/603.jpg"
+    assert body.description.startswith(
+        "**[The Matrix](https://www.themoviedb.org/movie/603)**"
+    )
     quota_fields = [f for f in body.fields if "quota" in f.name.lower()]
     assert quota_fields and "3" in quota_fields[0].value
 
@@ -371,6 +374,11 @@ async def test_notifies_when_requested_season_lands(store):
 
     assert bot.sent == [(42, "✅ Now available")]
     assert await store.pending_tracked() == []  # finalised
+    body = bot.embeds[-1]
+    assert (
+        "[Season 1](https://www.themoviedb.org/tv/603/season/1)"
+        in body.description
+    )
 
 
 @pytest.mark.asyncio

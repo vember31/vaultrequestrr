@@ -24,6 +24,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..linking import LinkStatus
+from ..presentation import title_link
 from ..seerr import (
     ISSUE_OPEN,
     ISSUE_TYPE_LABELS,
@@ -408,9 +409,10 @@ def _issue_success_embed(
     if season is not None:
         title += f" — S{season:02d}E{episode:02d}"
     label = ISSUE_TYPE_LABELS.get(issue_type, "Issue")
+    linked = title_link(title, result.media_type, result.tmdb_id)
     embed = discord.Embed(
         title="✅ Issue reported",
-        description=f"Your **{label}** issue for **{title}** has been sent to the team.",
+        description=f"Your **{label}** issue for **{linked}** has been sent to the team.",
         color=discord.Color.green(),
     )
     if result.poster_url:

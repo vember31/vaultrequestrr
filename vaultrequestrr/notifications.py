@@ -17,6 +17,7 @@ import discord
 from discord.ext import tasks
 
 from .arr import ArrError
+from .presentation import seasons_label, title_link
 from .request_cards import sync_request_status
 from .seerr import (
     ISSUE_RESOLVED,
@@ -706,8 +707,13 @@ class NotificationService:
                 if tracked.regrab_by.isdigit()
                 else f" — started via the {tracked.regrab_by}"
             )
+        title = title_link(
+            tracked.title or "the reported title",
+            tracked.media_type,
+            tracked.tmdb_id,
+        )
         note = (
-            f"🎯 Replacement{release} for **{tracked.title or 'the reported title'}** "
+            f"🎯 Replacement{release} for **{title}** "
             f"downloaded & imported{by}. Issue resolved."
         )
         await sync_issue_cards(self.bot, tracked.issue_id, note)
@@ -719,7 +725,11 @@ class NotificationService:
 
         await self.bot.store.mark_issue(tracked.issue_id, regrab_state="failed")
 
-        title = tracked.title or "the reported title"
+        title = title_link(
+            tracked.title or "the reported title",
+            tracked.media_type,
+            tracked.tmdb_id,
+        )
         note = (
             f"⚠️ The re-grabbed release for **{title}** left the download queue "
             "without importing — the download likely failed. The issue is still open."
@@ -749,7 +759,11 @@ class NotificationService:
             logger.warning("Could not resolve Discord user %s: %s", tracked.discord_id, exc)
             return
 
-        title = tracked.title or "your reported title"
+        title = title_link(
+            tracked.title or "your reported title",
+            tracked.media_type,
+            tracked.tmdb_id,
+        )
         label = ISSUE_TYPE_LABELS.get(tracked.issue_type or 0, "issue")
         heading = "🛠️ Issue resolved"
         description = (
@@ -786,11 +800,17 @@ class NotificationService:
             logger.warning("Failed to DM user %s: %s", tracked.discord_id, exc)
 
     async def _dm(self, tracked: TrackedRequest, *, available: bool) -> None:
-        title = tracked.title or "Your request"
-        if tracked.seasons and tracked.seasons != "all":
-            title = f"{title} (seasons {tracked.seasons})"
-        elif tracked.seasons == "all" and tracked.media_type == "tv":
-            title = f"{title} (all seasons)"
+        title = title_link(
+            tracked.title or "Your request",
+            tracked.media_type,
+            tracked.tmdb_id,
+        )
+        if tracked.media_type == "tv" and tracked.seasons:
+            season_text = seasons_label(
+                tracked.seasons, tracked.media_type, tracked.tmdb_id
+            )
+            if season_text:
+                title = f"{title} ({season_text})"
 
         kind = "📺 TV show" if tracked.media_type == "tv" else "🎬 Movie"
 
