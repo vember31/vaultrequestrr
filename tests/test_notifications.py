@@ -180,10 +180,11 @@ async def test_notifies_on_available(store):
     assert bot.sent == [(42, "✅ Now available")]
     assert await store.pending_tracked() == []  # finalised
 
-    # Richer DM: a full-width cover-art banner above the details, plus a
-    # remaining-quota reminder.
-    banner, body = bot.embeds
-    assert banner.image.url == "https://image.tmdb.org/t/p/w500/603.jpg"
+    # Richer DM: one card with cover art as a thumbnail, plus a remaining-quota
+    # reminder.
+    body = bot.embeds[0]
+    assert body.thumbnail.url == "https://image.tmdb.org/t/p/w500/603.jpg"
+    assert body.image.url is None
     assert body.description.startswith(
         "**[The Matrix](https://www.themoviedb.org/movie/603)**"
     )

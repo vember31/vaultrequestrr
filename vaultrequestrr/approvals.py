@@ -49,15 +49,10 @@ async def build_approval_embeds(
         except SeerrError:
             poster_url = None
 
-    embeds: list[discord.Embed] = []
     url = tmdb_url(media_type, tmdb_id)
+    body = discord.Embed(title=f"{heading} — {title}", url=url, color=color)
     if poster_url:
-        banner = discord.Embed(title=heading, color=color)
-        banner.set_image(url=poster_url)
-        embeds.append(banner)
-        body = discord.Embed(title=title, url=url, color=color)
-    else:
-        body = discord.Embed(title=f"{heading} — {title}", url=url, color=color)
+        body.set_thumbnail(url=poster_url)
     body.add_field(name="Type", value=kind, inline=True)
     if requester_label:
         body.add_field(name="Requested by", value=requester_label, inline=True)
@@ -65,8 +60,7 @@ async def build_approval_embeds(
         pretty = seasons_label(seasons, media_type, tmdb_id)
         body.add_field(name="Seasons", value=pretty or "All", inline=True)
     body.set_footer(text="VaultRequestrr")
-    embeds.append(body)
-    return embeds
+    return [body]
 
 
 async def act_on(

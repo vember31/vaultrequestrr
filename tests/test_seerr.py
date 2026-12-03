@@ -224,6 +224,8 @@ async def test_tv_details_include_season_and_show_metadata():
     assert details.number_of_seasons == 3
     assert details.number_of_episodes == 24
     assert details.tvdb_id == 12345
+    assert details.creators == ["Robert Kirkman"]
+    assert details.top_cast == ["Steven Yeun", "J.K. Simmons"]
 
     # Season 0 (specials) is intentionally hidden.
     assert [s.season_number for s in details.seasons] == [1, 2, 3]

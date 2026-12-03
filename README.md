@@ -65,10 +65,11 @@ user.
   links to its TMDB season page. Set `ALLOW_ALL_SEASONS=false` to force one
   season per request
   ([Requests and Approvals](https://github.com/vancityactivist/vaultrequestrr/wiki/Requests-and-Approvals))
-- **Rich request cards** — confirmations and announcements show the overview,
-  rating, runtime, network, show/release status, genres, director/cast, and
-  Seerr/TVDB/TMDB links, with the Seerr request id and submission time in the
-  footer.
+- **Rich request cards** — single-embed confirmations and announcements with the
+  poster as a thumbnail, showing overview, rating, runtime, network,
+  show/release status, genres, director/cast, and Seerr/TVDB/TMDB links, with
+  the Seerr request id and submission time in the footer. Search previews and
+  the pre-request confirmation load the same full metadata.
 - **Approval workflow** — pending requests DM the admins with persistent
   Approve/Decline buttons, plus `/pending` and a dashboard queue
 - **Public request flow** — optionally make the search, season picker and

@@ -781,19 +781,13 @@ class NotificationService:
             except SeerrError:
                 poster_url = None
 
-        embeds: list[discord.Embed] = []
+        body = discord.Embed(title=heading, description=description, color=color)
         if poster_url:
-            banner = discord.Embed(title=heading, color=color)
-            banner.set_image(url=poster_url)
-            embeds.append(banner)
-            body = discord.Embed(description=description, color=color)
-        else:
-            body = discord.Embed(title=heading, description=description, color=color)
+            body.set_thumbnail(url=poster_url)
         body.set_footer(text="VaultRequestrr")
-        embeds.append(body)
 
         try:
-            await user.send(embeds=embeds)
+            await user.send(embeds=[body])
         except discord.Forbidden:
             logger.info("User %s has DMs disabled; skipping notification", tracked.discord_id)
         except discord.HTTPException as exc:
@@ -833,24 +827,16 @@ class NotificationService:
             except SeerrError:
                 poster_url = None
 
-        # Discord renders a full-width embed image at the bottom of its embed, so
-        # to get prominent artwork *above* the text we stack two embeds: a banner
-        # (heading + full-width poster) on top, then the details below it.
-        embeds: list[discord.Embed] = []
+        body = discord.Embed(title=heading, description=description, color=color)
         if poster_url:
-            banner = discord.Embed(title=heading, color=color)
-            banner.set_image(url=poster_url)
-            embeds.append(banner)
-            body = discord.Embed(description=description, color=color)
-        else:
-            body = discord.Embed(title=heading, description=description, color=color)
+            body.set_thumbnail(url=poster_url)
         body.add_field(name="Type", value=kind, inline=True)
 
         # Remind them what's left in their quota (best-effort).
         await self._add_quota_field(body, tracked)
 
         body.set_footer(text="VaultRequestrr")
-        embeds.append(body)
+        embeds = [body]
 
         recipients = await self.bot.store.list_tracked_request_recipients(
             tracked.request_id

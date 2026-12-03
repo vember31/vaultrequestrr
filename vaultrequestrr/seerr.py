@@ -139,6 +139,8 @@ class TvDetails:
     vote_average: float | None = None
     vote_count: int | None = None
     last_air_date: str | None = None
+    creators: list[str] = field(default_factory=list)
+    top_cast: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -477,6 +479,17 @@ class SeerrClient:
             )
 
         external = data.get("externalIds") or {}
+        credits = data.get("credits") or {}
+        creators = [
+            person.get("name")
+            for person in (data.get("createdBy") or [])
+            if isinstance(person, dict) and person.get("name")
+        ][:2]
+        top_cast = [
+            person.get("name")
+            for person in (credits.get("cast") or [])
+            if isinstance(person, dict) and person.get("name")
+        ][:3]
         poster = data.get("posterPath")
         return TvDetails(
             tmdb_id=tmdb_id,
@@ -502,6 +515,8 @@ class SeerrClient:
             vote_average=_optional_float(data.get("voteAverage")),
             vote_count=_optional_int(data.get("voteCount")),
             last_air_date=data.get("lastAirDate") or None,
+            creators=creators,
+            top_cast=top_cast,
         )
 
     async def get_media_requests(

@@ -220,7 +220,11 @@ async def test_submit_confirmation_uses_rich_metadata():
 
     await cog._submit(inter, "tv", result, [2], user_id=7)
 
-    body = inter.edits[-1]["embeds"][-1]
+    embeds = inter.edits[-1]["embeds"]
+    assert len(embeds) == 1
+    body = embeds[0]
+    assert body.thumbnail.url.endswith("poster.jpg")
+    assert body.image.url is None
     fields = {field.name: field.value for field in body.fields}
     assert body.title == "Invincible (2021)"
     assert body.url == "https://www.themoviedb.org/tv/94605"
@@ -308,7 +312,8 @@ async def test_submit_posts_public_request_announcement_when_flow_is_ephemeral()
 
     assert len(inter.channel.sent) == 1
     embeds = inter.channel.sent[0]["embeds"]
-    assert embeds[-1].fields  # has requester/type/status fields
+    assert len(embeds) == 1
+    assert embeds[0].fields  # has requester/type/status fields
 
 
 @pytest.mark.asyncio
@@ -351,6 +356,32 @@ async def test_submit_applies_anime_routing_to_pending_request():
     await cog._submit(inter, "tv", result, "all", user_id=7, anime=True)
 
     assert seerr.updates == [(77, {"seasons": [1, 2], "server_id": 2})]
+
+
+@pytest.mark.asyncio
+async def test_search_previews_use_full_media_summary():
+    summary = MediaSummary(
+        media_type="movie",
+        tmdb_id=603,
+        title="The Matrix",
+        release_date="1999-03-30",
+        runtime=136,
+        genres=["Action", "Sci-Fi"],
+        overview="A hacker discovers reality is a simulation.",
+        poster_url=None,
+        director="Lana Wachowski",
+        top_cast=["Keanu Reeves", "Laurence Fishburne"],
+    )
+    seerr = FakeSeerr(quota=_quota(3), summary=summary)
+    cog = _public_cog(seerr, FakeStore(), public_flow=True)
+    inter = FakeInteraction()
+
+    await cog._run_search(inter, "movie", "The Matrix")
+
+    embeds = inter.followups[0][1]["embeds"]
+    assert "2h 16m" in embeds[0].description
+    assert "Directed by Lana Wachowski" in embeds[0].description
+    assert "Starring Keanu Reeves, Laurence Fishburne" in embeds[0].description
 
 
 @pytest.mark.asyncio

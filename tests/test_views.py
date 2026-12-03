@@ -9,8 +9,10 @@ from vaultrequestrr.cogs.requests import (
     ResultSelectView,
     SeasonSelect,
     SeasonSelectView,
+    _media_embed,
     _my_requests_embed,
     _PageButton,
+    _request_footer,
     _result_preview_embeds,
     _success_embeds,
 )
@@ -89,6 +91,53 @@ def test_result_preview_links_title_and_shows_rating():
 
     assert embed.url == "https://www.themoviedb.org/movie/603"
     assert "⭐ 8.2/10 (24,500 votes)" in embed.description
+
+
+def _movie_summary():
+    return MediaSummary(
+        media_type="movie",
+        tmdb_id=603,
+        title="The Matrix",
+        release_date="1999-03-30",
+        runtime=136,
+        genres=["Action", "Sci-Fi"],
+        overview="A hacker discovers reality is a simulation.",
+        poster_url="https://image.tmdb.org/t/p/w300/poster.jpg",
+        status="Released",
+        networks=["Warner Bros."],
+        vote_average=8.2,
+        vote_count=24500,
+        director="Lana Wachowski",
+        top_cast=["Keanu Reeves", "Laurence Fishburne", "Carrie-Anne Moss"],
+    )
+
+
+def test_result_preview_includes_full_movie_details():
+    result = SearchResult("movie", 603, "The Matrix", "1999", "Short overview.", None, None)
+
+    embed = _result_preview_embeds(
+        [result], summaries={("movie", 603): _movie_summary()}
+    )[0]
+
+    assert "⭐ 8.2/10 (24,500 votes)" in embed.description
+    assert "2h 16m" in embed.description
+    assert "Warner Bros." in embed.description
+    assert "Directed by Lana Wachowski" in embed.description
+    assert "Starring Keanu Reeves, Laurence Fishburne, Carrie-Anne Moss" in embed.description
+
+
+def test_media_embed_uses_full_summary_metadata():
+    result = SearchResult("movie", 603, "The Matrix", "1999", "x", None, None)
+
+    embed = _media_embed(result, summary=_movie_summary())
+    fields = {field.name: field.value for field in embed.fields}
+
+    assert fields["Rating"] == "⭐ 8.2/10 (24,500 votes)"
+    assert fields["Runtime"] == "2h 16m"
+    assert fields["Director"] == "Lana Wachowski"
+    assert fields["Starring"] == (
+        "Keanu Reeves, Laurence Fishburne, Carrie-Anne Moss"
+    )
 
 
 def test_result_previews_include_poster_status_and_overview():
@@ -267,6 +316,8 @@ def test_season_picker_embed_shows_season_metadata():
         vote_average=8.7,
         vote_count=1234,
         last_air_date="2025-03-13",
+        creators=["Robert Kirkman"],
+        top_cast=["Steven Yeun", "J.K. Simmons"],
     )
     v = SeasonSelectView(None, _tv(), details)
     embed = v.build_embed()
@@ -279,6 +330,8 @@ def test_season_picker_embed_shows_season_metadata():
     assert fields["Show status"] == "Returning Series"
     assert fields["Rating"] == "⭐ 8.7/10 (1,234 votes)"
     assert fields["Last aired"] == "2025-03-13"
+    assert fields["Created by"] == "Robert Kirkman"
+    assert fields["Starring"] == "Steven Yeun, J.K. Simmons"
     assert "Tap a season" in fields["Season guide"]
     assert fields["Season"] == (
         "[Season 1](https://www.themoviedb.org/tv/3/season/1)\n"
@@ -347,8 +400,10 @@ def test_success_embeds_show_metadata_and_links():
         status_color=discord.Color.gold(),
     )
 
-    assert embeds[0].image.url.endswith("poster.jpg")
-    body = embeds[-1]
+    assert len(embeds) == 1
+    body = embeds[0]
+    assert body.thumbnail.url.endswith("poster.jpg")
+    assert body.image.url is None
     assert body.title == "Invincible (2021)"
     assert body.url == "https://www.themoviedb.org/tv/94605"
     assert "Mark Grayson" in body.description
@@ -365,6 +420,16 @@ def test_success_embeds_show_metadata_and_links():
     assert "thetvdb.com" in fields["Links"]
     assert "http://seerr:5055/tv/94605" in fields["Links"]
     assert "Seerr request #1293" in body.footer.text
+
+
+def test_request_footer_uses_plain_formatted_timestamp():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 2, 20, 1, tzinfo=timezone.utc)
+    footer = _request_footer(1297, now=now)
+
+    assert footer == "VaultRequestrr · Seerr request #1297 · 2026-12-02 20:01 UTC"
+    assert "<t:" not in footer
 
 
 def _tracked(**kw):

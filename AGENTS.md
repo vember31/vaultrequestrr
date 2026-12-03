@@ -109,9 +109,13 @@ and quality-of-life features listed below.
      issue cards and the dashboard. TV seasons link to their TMDB season pages.
    - Already-requested titles explain that Request is disabled and **Notify me**
      subscribes to the existing request.
-   - Confirmation/announcement cards show overview, rating, runtime, network,
-     show status, genres, director/cast, Seerr/TVDB/TMDB links and a
-     `Seerr request #…` footer.
+   - Confirmation/announcement/approval/DM cards are a single embed with the
+     poster as a thumbnail — no separate full-width banner embed. They show
+     overview, rating, runtime, network, show status, genres, director/cast,
+     Seerr/TVDB/TMDB links and a `Seerr request #…` footer.
+   - Search previews and the pre-request confirmation fetch full Seerr media
+     details (runtime, credits, ...) for the current page, not just the
+     lightweight search payload.
 
 ## Repository map
 

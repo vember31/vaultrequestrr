@@ -8,9 +8,11 @@ Flow:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 from discord import app_commands
@@ -58,6 +60,10 @@ MAX_SELECT_OPTIONS = 25
 # room under Discord's ten-embed message cap.
 RESULTS_PER_PAGE = 8
 INTERACTION_TIMEOUT = 180.0  # seconds before the ephemeral controls expire
+# Search previews fetch full details (runtime, credits, ...) for one page at a
+# time. Keep the fan-out modest and never let a slow lookup stall the picker.
+SUMMARY_FETCH_CONCURRENCY = RESULTS_PER_PAGE
+SUMMARY_FETCH_TIMEOUT = 5.0
 
 
 class RequestCog(commands.Cog):
@@ -262,6 +268,9 @@ class RequestCog(commands.Cog):
             return
 
         view = ResultSelectView(self, media_type, results, anime=anime)
+        # Enrich the first page before sending; later pages are loaded lazily
+        # when the user navigates so a search never fetches all 50 results.
+        await view.prepare_page()
         suffix = f" — {view.page_label()}" if len(results) > RESULTS_PER_PAGE else ""
         await interaction.followup.send(
             f"Found {len(results)} result(s) for **{title}**, pick one{suffix}:",
@@ -389,6 +398,9 @@ class RequestCog(commands.Cog):
 
         summary = await self._load_media_summary(media_type, result.tmdb_id)
         seerr_url = _seerr_url(self.bot)
+        timezone_name = getattr(
+            getattr(self.bot, "runtime", None), "display_timezone", None
+        )
         status_value, status_color = request_status_display(REQUEST_PENDING, None)
 
         await self._announce_request(
@@ -400,6 +412,7 @@ class RequestCog(commands.Cog):
             request_id=int(request_id) if request_id is not None else None,
             summary=summary,
             seerr_url=seerr_url,
+            timezone_name=timezone_name,
         )
 
         embeds = _success_embeds(
@@ -411,8 +424,9 @@ class RequestCog(commands.Cog):
             status_value=status_value,
             status_color=status_color,
             routed_anime=routed_anime,
+            timezone_name=timezone_name,
         )
-        body = embeds[-1]  # the details embed sits below the poster banner
+        body = embeds[-1]  # single card; poster is a thumbnail
         if user_id is not None:
             try:
                 quota = await self.bot.seerr.get_quota(user_id)
@@ -446,6 +460,36 @@ class RequestCog(commands.Cog):
                 "Could not load media metadata for %s/%s: %s", media_type, tmdb_id, exc
             )
             return None
+
+    async def load_media_summaries(
+        self, results: list[SearchResult]
+    ) -> dict[tuple[str, int], MediaSummary]:
+        """Best-effort full metadata for a page of search results.
+
+        The search payload has ratings but not runtime/credits, so previews and
+        the pre-request confirmation fetch Seerr's detail endpoint per title.
+        Failures/timeouts are omitted and the card falls back to search data.
+        """
+        unique = {(r.media_type, r.tmdb_id): r for r in results}
+        semaphore = asyncio.Semaphore(SUMMARY_FETCH_CONCURRENCY)
+
+        async def one(
+            key: tuple[str, int], result: SearchResult
+        ) -> tuple[tuple[str, int], MediaSummary | None]:
+            async with semaphore:
+                try:
+                    summary = await asyncio.wait_for(
+                        self._load_media_summary(result.media_type, result.tmdb_id),
+                        timeout=SUMMARY_FETCH_TIMEOUT,
+                    )
+                except Exception:  # noqa: BLE001 - detail lookup is best-effort
+                    return key, None
+                return key, summary
+
+        loaded = await asyncio.gather(
+            *(one(key, result) for key, result in unique.items())
+        )
+        return {key: summary for key, summary in loaded if summary is not None}
 
     async def handle_notify(
         self,
@@ -582,6 +626,7 @@ class RequestCog(commands.Cog):
         request_id: int | None,
         summary: MediaSummary | None = None,
         seerr_url: str | None = None,
+        timezone_name: str | None = None,
     ) -> None:
         """Post an optional standalone request announcement card.
 
@@ -656,6 +701,7 @@ class RequestCog(commands.Cog):
                     summary=summary,
                     request_id=request_id,
                     seerr_url=seerr_url,
+                    timezone_name=timezone_name,
                 )
             )
             if request_id is not None:
@@ -695,6 +741,8 @@ class ResultSelectView(discord.ui.View):
             unique.append(result)
         self._results = unique
         self._page = 0
+        self._summaries: dict[tuple[str, int], MediaSummary] = {}
+        self._attempted: set[tuple[str, int]] = set()
         self._render()
 
     @property
@@ -704,6 +752,36 @@ class ResultSelectView(discord.ui.View):
     def _page_results(self) -> list[SearchResult]:
         start = self._page * RESULTS_PER_PAGE
         return self._results[start : start + RESULTS_PER_PAGE]
+
+    async def prepare_page(self) -> None:
+        """Load full metadata for any titles on the current page not tried yet."""
+        if self._cog is None:
+            return
+        pending = [
+            result
+            for result in self._page_results()
+            if (result.media_type, result.tmdb_id) not in self._attempted
+        ]
+        if not pending:
+            return
+        for result in pending:
+            self._attempted.add((result.media_type, result.tmdb_id))
+        loaded = await self._cog.load_media_summaries(pending)
+        self._summaries.update(loaded)
+
+    async def summary_for(
+        self, result: SearchResult
+    ) -> MediaSummary | None:
+        """Cached detail for one search result, fetching it when necessary."""
+        key = (result.media_type, result.tmdb_id)
+        if key in self._summaries:
+            return self._summaries[key]
+        if key in self._attempted or self._cog is None:
+            return None
+        self._attempted.add(key)
+        loaded = await self._cog.load_media_summaries([result])
+        self._summaries.update(loaded)
+        return loaded.get(key)
 
     def _render(self) -> None:
         self.clear_items()
@@ -724,7 +802,9 @@ class ResultSelectView(discord.ui.View):
     def preview_embeds(self) -> list[discord.Embed]:
         """Poster + metadata previews for the current page of results."""
         return _result_preview_embeds(
-            self._page_results(), start=self._page * RESULTS_PER_PAGE
+            self._page_results(),
+            start=self._page * RESULTS_PER_PAGE,
+            summaries=self._summaries,
         )
 
     def page_label(self) -> str:
@@ -738,9 +818,13 @@ class _PageButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ResultSelectView = self.view  # type: ignore[assignment]
+        # Detail lookups can exceed Discord's 3s acknowledgement window; defer
+        # the component update, then edit the picker message in place.
+        await interaction.response.defer()
         view._page = max(0, min(view._page + self._delta, view._max_page))
+        await view.prepare_page()
         view._render()
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content=f"Pick a title — {view.page_label()}:",
             embeds=view.preview_embeds(),
             view=view,
@@ -801,10 +885,24 @@ class ResultSelect(discord.ui.Select):
         # Branch on the result's own type, not the view's: in anime mode the list
         # mixes movies and series, so each pick drives its own flow.
         media_type = result.media_type
+        select_view = self.view if isinstance(self.view, ResultSelectView) else None
 
         if media_type == "movie":
-            view = ConfirmView(self._cog, "movie", result, seasons=None, anime=self._anime)
-            await interaction.response.edit_message(
+            # The search payload only has a rating; load runtime/credits now so
+            # the confirmation card shows them before the user commits.
+            await interaction.response.defer()
+            summary = (
+                await select_view.summary_for(result) if select_view else None
+            )
+            view = ConfirmView(
+                self._cog,
+                "movie",
+                result,
+                seasons=None,
+                anime=self._anime,
+                summary=summary,
+            )
+            await interaction.edit_original_response(
                 content=None, embed=view.embed(), view=view
             )
             return
@@ -822,7 +920,17 @@ class ResultSelect(discord.ui.Select):
         allow_all = self._cog.bot.runtime.allow_all_seasons
         if not details.seasons:
             # No discrete seasons — request the whole show.
-            view = ConfirmView(self._cog, "tv", result, seasons="all", anime=self._anime)
+            summary = (
+                await select_view.summary_for(result) if select_view else None
+            )
+            view = ConfirmView(
+                self._cog,
+                "tv",
+                result,
+                seasons="all",
+                anime=self._anime,
+                summary=summary,
+            )
             await interaction.edit_original_response(
                 content=None, embed=view.embed(), view=view
             )
@@ -1051,6 +1159,7 @@ class ConfirmView(discord.ui.View):
         seasons: list[int] | str | None,
         *,
         anime: bool = False,
+        summary: MediaSummary | None = None,
     ) -> None:
         super().__init__(timeout=INTERACTION_TIMEOUT)
         self._cog = cog
@@ -1058,6 +1167,7 @@ class ConfirmView(discord.ui.View):
         self._result = result
         self._seasons = seasons
         self._anime = anime
+        self._summary = summary
 
         # Nothing to request if it's already fully available or pending — grey out
         # the request button, but offer notifications for an existing request.
@@ -1090,7 +1200,7 @@ class ConfirmView(discord.ui.View):
             )
         else:
             note = None
-        return _media_embed(self._result, note=note)
+        return _media_embed(self._result, note=note, summary=self._summary)
 
     @discord.ui.button(label="Request", style=discord.ButtonStyle.success)
     async def request(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
@@ -1169,32 +1279,39 @@ class PlexLinkModal(discord.ui.Modal, title="Link your Plex account"):
 
 
 def _result_preview_embeds(
-    results: list[SearchResult], *, start: int = 0
+    results: list[SearchResult],
+    *,
+    start: int = 0,
+    summaries: dict[tuple[str, int], MediaSummary] | None = None,
 ) -> list[discord.Embed]:
     """Poster-rich previews for one page of search results.
 
     Discord select options cannot carry images, so each result also gets a
-    compact embed with its poster, type, Seerr status and a short overview.
+    compact embed with its poster, type, Seerr status, rating and (when full
+    details are available) runtime, studio/network, director/creator and cast.
     """
     embeds: list[discord.Embed] = []
     for number, result in enumerate(results, start=start + 1):
+        summary = (summaries or {}).get((result.media_type, result.tmdb_id))
         emoji, status_text = _status_emoji_text(result.status)
         if result.requested and not result.available:
             status_text = f"{status_text} — Notify me available"
         kind = "📺 TV show" if result.media_type == "tv" else "🎬 Movie"
+        rating = rating_text(
+            summary.vote_average if summary is not None else result.vote_average,
+            summary.vote_count if summary is not None else result.vote_count,
+        )
         lines = [
             " · ".join(
-                part
-                for part in (
-                    kind,
-                    rating_text(result.vote_average, result.vote_count),
-                    status_text,
-                )
-                if part
+                part for part in (kind, rating, status_text) if part
             )
         ]
-        if result.overview:
-            lines.append(_truncate(result.overview, 180))
+        detail_line = _preview_detail_line(result, summary)
+        if detail_line:
+            lines.append(detail_line)
+        overview = (summary.overview if summary is not None else None) or result.overview
+        if overview:
+            lines.append(_truncate(overview, 180))
         title = _truncate(
             f"{number}. {result.title}" + (f" ({result.year})" if result.year else ""),
             256,
@@ -1205,27 +1322,63 @@ def _result_preview_embeds(
             description="\n".join(lines),
             color=_status_color(result.status),
         )
-        if result.poster_url:
-            embed.set_thumbnail(url=result.poster_url)
+        poster = result.poster_url or (
+            summary.poster_url if summary is not None else None
+        )
+        if poster:
+            embed.set_thumbnail(url=poster)
         embeds.append(embed)
     return embeds
 
 
+def _preview_detail_line(
+    result: SearchResult, summary: MediaSummary | None
+) -> str | None:
+    """One compact metadata line for a search preview (empty without details)."""
+    if summary is None:
+        return None
+    bits: list[str] = []
+    runtime = runtime_text(summary.runtime)
+    if runtime:
+        bits.append(runtime)
+    if summary.networks:
+        bits.append(_truncate(", ".join(summary.networks[:2]), 80))
+    if result.media_type == "movie" and summary.director:
+        bits.append(f"Directed by {summary.director}")
+    elif result.media_type == "tv" and summary.creators:
+        bits.append("Created by " + ", ".join(summary.creators[:2]))
+    if summary.top_cast:
+        bits.append("Starring " + ", ".join(summary.top_cast[:3]))
+    return " · ".join(bits) if bits else None
+
+
 def _media_embed(
-    result: SearchResult, *, note: tuple[str, str] | None = None
+    result: SearchResult,
+    *,
+    note: tuple[str, str] | None = None,
+    summary: MediaSummary | None = None,
 ) -> discord.Embed:
+    overview = (summary.overview if summary is not None else None) or result.overview
     title = result.title + (f" ({result.year})" if result.year else "")
     embed = discord.Embed(
         title=title,
         url=tmdb_url(result.media_type, result.tmdb_id),
-        description=_truncate(result.overview or "", 400) or None,
+        description=_truncate(overview or "", 400) or None,
     )
-    if result.poster_url:
-        embed.set_thumbnail(url=result.poster_url)
-    embed.add_field(name="Type", value=_media_kind(result.media_type), inline=True)
-    rating = rating_text(result.vote_average, result.vote_count)
-    if rating:
-        embed.add_field(name="Rating", value=rating, inline=True)
+    poster = result.poster_url or (
+        summary.poster_url if summary is not None else None
+    )
+    if poster:
+        embed.set_thumbnail(url=poster)
+
+    if summary is None:
+        embed.add_field(name="Type", value=_media_kind(result.media_type), inline=True)
+        rating = rating_text(result.vote_average, result.vote_count)
+        if rating:
+            embed.add_field(name="Rating", value=rating, inline=True)
+    else:
+        # Full Seerr details: runtime, director/creator, cast, genres, etc.
+        _add_media_metadata(embed, result, summary)
     _emoji, status_text = _status_emoji_text(result.status)
     if status_text:
         embed.add_field(name="Seerr status", value=status_text, inline=True)
@@ -1295,6 +1448,18 @@ def _season_picker_embed(
         embed.add_field(
             name="Genres",
             value=_truncate(", ".join(details.genres[:5]), 1024),
+            inline=True,
+        )
+    if details.creators:
+        embed.add_field(
+            name="Created by",
+            value=_truncate(", ".join(details.creators[:2]), 1024),
+            inline=True,
+        )
+    if details.top_cast:
+        embed.add_field(
+            name="Starring",
+            value=_truncate(", ".join(details.top_cast[:3]), 1024),
             inline=True,
         )
 
@@ -1412,34 +1577,24 @@ def _public_request_embeds(
     summary: MediaSummary | None = None,
     request_id: int | None = None,
     seerr_url: str | None = None,
+    timezone_name: str | None = None,
 ) -> list[discord.Embed]:
     """A public “someone requested this” card, independent of the ephemeral flow."""
     title = result.title + (f" ({result.year})" if result.year else "")
     status, color = request_status_display(REQUEST_PENDING, None)
-    heading = "🆕 New request"
     overview = (summary.overview if summary is not None else None) or result.overview
     poster = result.poster_url or (
         summary.poster_url if summary is not None else None
     )
 
-    embeds: list[discord.Embed] = []
+    body = discord.Embed(
+        title=title,
+        url=tmdb_url(result.media_type, result.tmdb_id),
+        description=_truncate(overview or "", 500) or None,
+        color=color,
+    )
     if poster:
-        banner = discord.Embed(title=heading, color=color)
-        banner.set_image(url=poster)
-        embeds.append(banner)
-        body = discord.Embed(
-            title=title,
-            url=tmdb_url(result.media_type, result.tmdb_id),
-            description=_truncate(overview or "", 500) or None,
-            color=color,
-        )
-    else:
-        body = discord.Embed(
-            title=f"{heading} — {title}",
-            url=tmdb_url(result.media_type, result.tmdb_id),
-            description=_truncate(overview or "", 500) or None,
-            color=color,
-        )
+        body.set_thumbnail(url=poster)
 
     body.add_field(
         name="Requested by",
@@ -1454,9 +1609,10 @@ def _public_request_embeds(
     if routed_anime:
         body.add_field(name="Library", value="🎌 Anime", inline=False)
     _add_links(body, result, summary, seerr_url)
-    body.set_footer(text=_request_footer(request_id))
-    embeds.append(body)
-    return embeds
+    body.set_footer(
+        text=_request_footer(request_id, timezone_name=timezone_name)
+    )
+    return [body]
 
 
 def _success_embeds(
@@ -1469,9 +1625,9 @@ def _success_embeds(
     status_value: str | None = None,
     status_color: discord.Color | None = None,
     routed_anime: bool = False,
+    timezone_name: str | None = None,
 ) -> list[discord.Embed]:
     title = result.title + (f" ({result.year})" if result.year else "")
-    heading = "✅ Request submitted"
     if status_value is None or status_color is None:
         status_value, status_color = request_status_display(REQUEST_PENDING, None)
     color = status_color
@@ -1480,27 +1636,14 @@ def _success_embeds(
         summary.poster_url if summary is not None else None
     )
 
-    # Discord renders a full-width embed image at the bottom of its embed, so to
-    # get prominent artwork *above* the text we stack two embeds: a banner
-    # (heading + full-width poster) on top, then the details below it.
-    embeds: list[discord.Embed] = []
+    body = discord.Embed(
+        title=title,
+        url=tmdb_url(result.media_type, result.tmdb_id),
+        description=_truncate(overview or "", 500) or None,
+        color=color,
+    )
     if poster:
-        banner = discord.Embed(title=heading, color=color)
-        banner.set_image(url=poster)
-        embeds.append(banner)
-        body = discord.Embed(
-            title=title,
-            url=tmdb_url(result.media_type, result.tmdb_id),
-            description=_truncate(overview or "", 500) or None,
-            color=color,
-        )
-    else:
-        body = discord.Embed(
-            title=f"{heading} — {title}",
-            url=tmdb_url(result.media_type, result.tmdb_id),
-            description=_truncate(overview or "", 500) or None,
-            color=color,
-        )
+        body.set_thumbnail(url=poster)
 
     body.add_field(name="Status", value=status_value, inline=False)
     _add_media_metadata(body, result, summary)
@@ -1510,9 +1653,10 @@ def _success_embeds(
     if routed_anime:
         body.add_field(name="Library", value="🎌 Anime", inline=False)
     _add_links(body, result, summary, seerr_url)
-    body.set_footer(text=_request_footer(request_id))
-    embeds.append(body)
-    return embeds
+    body.set_footer(
+        text=_request_footer(request_id, timezone_name=timezone_name)
+    )
+    return [body]
 
 
 def _add_media_metadata(
@@ -1605,12 +1749,27 @@ def _add_links(
     embed.add_field(name="Links", value=" · ".join(links), inline=False)
 
 
-def _request_footer(request_id: int | None, *, now: datetime | None = None) -> str:
+def _request_footer(
+    request_id: int | None,
+    *,
+    now: datetime | None = None,
+    timezone_name: str | None = None,
+) -> str:
+    """Footer text. Embed footers don't render Discord <t:…> timestamps, so
+    format a plain local date/time instead."""
     now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    tz = timezone.utc
+    if timezone_name:
+        try:
+            tz = ZoneInfo(timezone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = timezone.utc
     parts = ["VaultRequestrr"]
     if request_id is not None:
         parts.append(f"Seerr request #{request_id}")
-    parts.append(f"<t:{int(now.timestamp())}:f>")
+    parts.append(now.astimezone(tz).strftime("%Y-%m-%d %H:%M %Z"))
     return " · ".join(parts)
 
 
