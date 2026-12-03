@@ -225,4 +225,5 @@ pytest
 ```
 
 See [Development](https://github.com/vancityactivist/vaultrequestrr/wiki/Development)
-for the project layout and CI/release notes.
+for the project layout, and [RELEASING.md](RELEASING.md) for how images are
+tagged and how to cut a release.

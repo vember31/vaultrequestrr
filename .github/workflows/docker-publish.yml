@@ -1,14 +1,22 @@
 name: Build and publish Docker image
 
+# Images are published only when a GitHub Release is published. Normal pushes
+# to main do not build. The dev branch (and manual runs) publish a rolling
+# :dev test image instead.
 on:
+  release:
+    types: [published]
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [dev]
   workflow_dispatch:
 
 permissions:
   contents: read
   packages: write
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -35,12 +43,18 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          # latest is controlled explicitly below so prereleases never move it.
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
+            # Release v1.2.3 -> 1.2.3 and 1.2. Stable releases also move latest.
+            # Prerelease v1.2.3-rc.1 -> 1.2.3-rc.1 only.
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=sha,format=short
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            # dev branch push or manual run -> dev plus a pin-able commit tag.
+            type=raw,value=dev,enable=${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/dev' }}
+            type=sha,format=short,enable=${{ github.event_name != 'release' }}
 
       - name: Build and push
         uses: docker/build-push-action@v6

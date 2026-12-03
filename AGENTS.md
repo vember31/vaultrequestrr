@@ -268,9 +268,12 @@ Useful test areas:
 
 ## CI/CD and deployment
 
-- `.github/workflows/ci.yml` — tests with PostgreSQL service.
-- `.github/workflows/docker-publish.yml` — multi-arch image to
-  `ghcr.io/<repo>:latest` on `main`, branch/tag tags, and SHA tags.
+- `.github/workflows/ci.yml` — tests with PostgreSQL service on pushes and PRs.
+- `.github/workflows/docker-publish.yml` — multi-arch image published only for
+  published GitHub Releases (`vX.Y.Z` → `X.Y.Z`, `X.Y`, and `latest` for stable
+  releases; prereleases do not move `latest`) and `dev`/manual builds (`dev` +
+  `sha-…`). Normal `main` pushes do not publish an image.
+- `RELEASING.md` — semver release checklist and image tag matrix.
 - `docker-compose.yml` — SQLite example (bot volume).
 - `docker-compose.postgres.yml` — stateless bot + PostgreSQL; no bot volume.
 - `deploy/kubernetes.yaml` — Deployment/Service with no PVC; expects a Secret
