@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 
 import discord
 
+from . import brand_label
 from .arr import ArrError
 from .presentation import title_link, tmdb_season_url, tmdb_url
 from .seerr import ISSUE_RESOLVED, ISSUE_TYPE_LABELS, SeerrError
@@ -145,7 +146,7 @@ async def build_issue_embeds(
             value=message if len(message) <= 1000 else message[:999] + "…",
             inline=False,
         )
-    body.set_footer(text="VaultRequestrr")
+    body.set_footer(text=brand_label())
     return [body]
 
 

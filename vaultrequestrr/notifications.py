@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import tasks
 
+from . import brand_label
 from .arr import ArrError
 from .presentation import seasons_label, title_link
 from .request_cards import sync_request_status
@@ -743,7 +744,7 @@ class NotificationService:
             ),
             color=discord.Color.orange(),
         )
-        embed.set_footer(text="VaultRequestrr")
+        embed.set_footer(text=brand_label())
         sent = await self._broadcast(
             [embed],
             lambda: build_issue_view(tracked.issue_id),
@@ -784,7 +785,7 @@ class NotificationService:
         body = discord.Embed(title=heading, description=description, color=color)
         if poster_url:
             body.set_thumbnail(url=poster_url)
-        body.set_footer(text="VaultRequestrr")
+        body.set_footer(text=brand_label())
 
         try:
             await user.send(embeds=[body])
@@ -835,7 +836,7 @@ class NotificationService:
         # Remind them what's left in their quota (best-effort).
         await self._add_quota_field(body, tracked)
 
-        body.set_footer(text="VaultRequestrr")
+        body.set_footer(text=brand_label())
         embeds = [body]
 
         recipients = await self.bot.store.list_tracked_request_recipients(

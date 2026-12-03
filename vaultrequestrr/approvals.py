@@ -11,6 +11,7 @@ import re
 
 import discord
 
+from . import brand_label
 from .presentation import seasons_label, title_link, tmdb_url
 from .request_cards import sync_request_status
 from .seerr import REQUEST_APPROVED, REQUEST_DECLINED, SeerrError
@@ -59,7 +60,7 @@ async def build_approval_embeds(
     if seasons:
         pretty = seasons_label(seasons, media_type, tmdb_id)
         body.add_field(name="Seasons", value=pretty or "All", inline=True)
-    body.set_footer(text="VaultRequestrr")
+    body.set_footer(text=brand_label())
     return [body]
 
 
@@ -150,7 +151,7 @@ async def _dm_requester_decision(
         description = f"Your request for **{title}** was declined."
         color = discord.Color.red()
     embed = discord.Embed(title=heading, description=description, color=color)
-    embed.set_footer(text="VaultRequestrr")
+    embed.set_footer(text=brand_label())
     try:
         await user.send(embed=embed)
     except discord.Forbidden:

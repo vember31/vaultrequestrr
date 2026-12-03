@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import discord
@@ -526,3 +527,22 @@ def test_my_requests_embed_renders_statuses():
     pending_line = next(line for line in desc.splitlines() if "PendingShow" in line)
     assert "⏳ Pending" in pending_line
     assert "Downloading" not in pending_line
+
+
+def test_brand_label_includes_version(monkeypatch):
+    import vaultrequestrr
+
+    monkeypatch.setattr(vaultrequestrr, "__version__", "2.0.1")
+    assert vaultrequestrr.brand_label() == "VaultRequestrr v2.0.1"
+    monkeypatch.setattr(vaultrequestrr, "__version__", "dev")
+    assert vaultrequestrr.brand_label() == "VaultRequestrr dev"
+    monkeypatch.setattr(vaultrequestrr, "__version__", "")
+    assert vaultrequestrr.brand_label() == "VaultRequestrr"
+
+
+def test_request_footer_includes_version(monkeypatch):
+    import vaultrequestrr
+
+    monkeypatch.setattr(vaultrequestrr, "__version__", "2.0.1")
+    now = datetime(2026, 12, 2, 20, 1, tzinfo=timezone.utc)
+    assert _request_footer(5, now=now).startswith("VaultRequestrr v2.0.1 · Seerr request #5")

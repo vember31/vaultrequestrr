@@ -18,6 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from .. import brand_label
 from ..approvals import build_approval_embeds, build_approval_view
 from ..linking import LinkStatus
 from ..presentation import (
@@ -579,7 +580,7 @@ class RequestCog(commands.Cog):
                 ),
                 color=discord.Color.orange(),
             )
-        embed.set_footer(text="VaultRequestrr")
+        embed.set_footer(text=brand_label())
         await interaction.edit_original_response(content=None, embed=embed, view=None)
 
     async def _apply_pending_routing(
@@ -1876,7 +1877,7 @@ def _request_footer(
             tz = ZoneInfo(timezone_name)
         except (ZoneInfoNotFoundError, ValueError):
             tz = timezone.utc
-    parts = ["VaultRequestrr"]
+    parts = [brand_label()]
     if request_id is not None:
         parts.append(f"Seerr request #{request_id}")
     parts.append(now.astimezone(tz).strftime("%Y-%m-%d %H:%M %Z"))

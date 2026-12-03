@@ -14,6 +14,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY vaultrequestrr ./vaultrequestrr
 
+# Version shown in Discord embed footers (set by the publish workflow).
+ARG APP_VERSION=
+ENV APP_VERSION=${APP_VERSION}
+
 # SQLite fallback. Set DATABASE_URL (postgresql://...) to run stateless and
 # avoid mounting a volume at all. No VOLUME is declared here so Kubernetes
 # does not create an anonymous Docker volume when a PVC is not supplied.
