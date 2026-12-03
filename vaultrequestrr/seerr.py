@@ -118,6 +118,11 @@ class SeasonInfo:
     air_date: str | None = None
     overview: str | None = None
     poster_url: str | None = None
+    # Seerr marks a season PROCESSING when Sonarr has it monitored with no
+    # episodes on disk — even when no Seerr request exists (e.g. a season that
+    # was monitored directly in Sonarr). Keep that distinct from `requested`
+    # so the picker doesn't offer "Notify me" for a request that isn't there.
+    processing: bool = False
 
 
 @dataclass(frozen=True)
@@ -445,10 +450,25 @@ class SeerrClient:
             for s in (media_info.get("seasons") or [])
         }
         requested_numbers: set[int] = set()
-        for req in media_info.get("requests") or []:
-            if req.get("status") in (1, 2):  # PENDING or APPROVED
-                for s in req.get("seasons") or []:
-                    requested_numbers.add(s.get("seasonNumber"))
+        if media_info.get("requests") is None:
+            # Some Seerr/Jellyseerr builds omit mediaInfo.requests entirely.
+            # Reuse get_media_requests(), which falls back to scanning the
+            # request list, so we don't mistake a monitored-but-unrequested
+            # season for an active request.
+            try:
+                refs = await self.get_media_requests("tv", tmdb_id)
+            except SeerrError:
+                refs = []
+            for ref in refs:
+                if ref.status in (REQUEST_PENDING, REQUEST_APPROVED):
+                    requested_numbers.update(ref.seasons)
+        else:
+            for req in media_info.get("requests") or []:
+                if req.get("status") in (REQUEST_PENDING, REQUEST_APPROVED):
+                    for s in req.get("seasons") or []:
+                        number = s.get("seasonNumber")
+                        if isinstance(number, int):
+                            requested_numbers.add(number)
 
         seasons = []
         for s in data.get("seasons", []):
@@ -457,7 +477,8 @@ class SeerrClient:
                 continue
             status = season_status.get(number)
             available = status == STATUS_AVAILABLE
-            requested = number in requested_numbers or status in (
+            requested = number in requested_numbers
+            processing = status in (
                 STATUS_PENDING,
                 STATUS_PROCESSING,
                 STATUS_PARTIALLY_AVAILABLE,
@@ -475,6 +496,7 @@ class SeerrClient:
                     poster_url=(
                         f"https://image.tmdb.org/t/p/w300{poster}" if poster else None
                     ),
+                    processing=processing and not available and not requested,
                 )
             )
 

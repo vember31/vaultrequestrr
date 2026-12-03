@@ -253,7 +253,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `291 passed, 1 skipped`.
+- Local baseline: `310 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 
@@ -314,6 +314,12 @@ Useful test areas:
 - `get_media_requests()` prefers `mediaInfo.requests` and falls back to scanning
   the request list. If subscription UX says “no active request,” check that the
   Seerr media payload actually exposes request ids.
+- Seerr reports media as `PROCESSING` when Radarr/Sonarr has it monitored with
+  no file — even when no Seerr request exists. TV `get_tv_details()` only marks
+  `requested` from actual `mediaInfo.requests[]`; the movie picker looks up real
+  requests before building `ConfirmView`. Otherwise the UI disables Request and
+  offers a **Notify me** button with nothing to subscribe to. Processing-only
+  media is shown as “Processing.”
 - Public request flow exposes search results and season choices in the channel;
   this is intentional but may be undesirable on shared servers.
 - `WEB_AUTH_DISABLED` is dangerous without an external auth layer.

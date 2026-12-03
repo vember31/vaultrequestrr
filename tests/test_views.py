@@ -174,7 +174,9 @@ def test_confirm_view_disables_when_available():
 
 
 def test_confirm_view_offers_notify_when_requested():
-    v = ConfirmView(None, "movie", _movie(STATUS_PROCESSING), None)
+    v = ConfirmView(
+        None, "movie", _movie(STATUS_PROCESSING), None, has_active_request=True
+    )
     assert v.request.disabled
     assert v.request.label == "Already requested"
     assert not v.notify.disabled
@@ -187,8 +189,27 @@ def test_confirm_view_offers_notify_when_requested():
     )
 
 
+def test_confirm_view_movie_processing_without_request_allows_request():
+    """Radarr can report a monitored movie as PROCESSING with no Seerr request.
+    That must not disable Request or offer a dead Notify button."""
+    v = ConfirmView(
+        None, "movie", _movie(STATUS_PROCESSING), None, has_active_request=False
+    )
+    assert not v.request.disabled
+    assert v.notify.disabled
+
+    embed = v.embed()
+    assert embed.footer.text == "Already processing in Radarr"
+    assert any(
+        field.name == "Already processing" and "Press **Request**" in field.value
+        for field in embed.fields
+    )
+
+
 def test_confirm_view_enabled_when_not_available():
-    v = ConfirmView(None, "movie", _movie(None), None)
+    v = ConfirmView(
+        None, "movie", _movie(None), None, has_active_request=False
+    )
     assert not v.request.disabled
     assert v.notify.disabled
 
@@ -229,6 +250,41 @@ def test_season_view_disabled_when_all_requested():
     assert v.request.disabled
     assert v.request.label == "All seasons requested"
     assert not v.notify.disabled
+
+
+def test_season_view_processing_without_request_is_not_notifyable():
+    """Seerr reports a Sonarr-monitored season as PROCESSING even with no
+    request. It must not look requestable or offer a dead "Notify me" button."""
+    details = TvDetails(
+        3,
+        "Show",
+        [SeasonInfo(1, available=True), SeasonInfo(4, processing=True)],
+    )
+    v = SeasonSelectView(None, _tv(), details)
+    assert v.request.disabled
+    assert v.request.label == "All seasons processing"
+    assert v.notify.disabled
+    embed = v.build_embed()
+    note = next(field for field in embed.fields if field.name == "Already handled")
+    assert "nothing left to request" in note.value
+
+    details = TvDetails(
+        3,
+        "Show",
+        [SeasonInfo(1, available=True), SeasonInfo(4, processing=True), SeasonInfo(5)],
+    )
+    v = SeasonSelectView(None, _tv(), details)
+
+    v.selected = [4]
+    v.update_request_state()
+    assert v.request.disabled
+    assert v.request.label == "Already processing"
+    assert v.notify.disabled
+
+    v.selected = [5]  # genuinely missing -> request it normally
+    v.update_request_state()
+    assert not v.request.disabled
+    assert v.notify.disabled
 
 
 def test_season_view_skips_already_requested_season():

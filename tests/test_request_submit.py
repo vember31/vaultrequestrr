@@ -4,6 +4,10 @@ import pytest
 
 from vaultrequestrr.cogs.requests import RequestCog
 from vaultrequestrr.seerr import (
+    REQUEST_APPROVED,
+    REQUEST_DECLINED,
+    REQUEST_PENDING,
+    MediaRequestRef,
     MediaSummary,
     QuotaStatus,
     SearchResult,
@@ -26,11 +30,15 @@ class FakeSeerr:
         self.created = []
         self.overrides = []
         self.updates = []
+        self.media_requests = []
 
     async def get_quota(self, user_id):
         if self._quota_exc:
             raise self._quota_exc
         return self._quota
+
+    async def get_media_requests(self, media_type, tmdb_id):
+        return self.media_requests
 
     async def get_media_summary(self, media_type, tmdb_id):
         return self._summary
@@ -407,3 +415,24 @@ async def test_search_flow_stays_ephemeral_when_public_flow_off():
 
     assert inter.defer_kwargs == [{"ephemeral": True, "thinking": True}]
     assert inter.followups and inter.followups[0][1]["ephemeral"] is True
+
+
+@pytest.mark.asyncio
+async def test_has_active_request_ignores_declined_requests():
+    seerr = FakeSeerr()
+    cog = _cog(seerr, FakeStore())
+
+    seerr.media_requests = [
+        MediaRequestRef(1, REQUEST_DECLINED),
+        MediaRequestRef(2, REQUEST_PENDING),
+    ]
+    assert await cog._has_active_request("movie", 603)
+
+    seerr.media_requests = [
+        MediaRequestRef(1, REQUEST_DECLINED),
+        MediaRequestRef(3, REQUEST_APPROVED),
+    ]
+    assert await cog._has_active_request("movie", 603)
+
+    seerr.media_requests = [MediaRequestRef(1, REQUEST_DECLINED)]
+    assert not await cog._has_active_request("movie", 603)

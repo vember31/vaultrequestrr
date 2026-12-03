@@ -180,7 +180,7 @@ TV_DETAILS_PAYLOAD = {
     "mediaInfo": {
         "seasons": [
             {"seasonNumber": 1, "status": 5},  # available
-            {"seasonNumber": 2, "status": 3},  # processing
+            {"seasonNumber": 2, "status": 3},  # processing, no request
         ],
         "requests": [
             {"status": 1, "seasons": [{"seasonNumber": 3}]},  # pending
@@ -235,7 +235,7 @@ async def test_tv_details_include_season_and_show_metadata():
     assert season1.air_date == "2021-03-26"
     assert season1.overview == "Season one overview"
     assert season1.poster_url.endswith("/s1.jpg")
-    assert details.seasons[1].requested and not details.seasons[1].available
+    assert details.seasons[1].processing and not details.seasons[1].requested
     assert details.seasons[2].requested and not details.seasons[2].available
 
 
@@ -455,9 +455,13 @@ async def test_tv_details_marks_available_and_requested_seasons():
             {"seasonNumber": 1, "name": "Season 1"},
             {"seasonNumber": 2, "name": "Season 2"},
             {"seasonNumber": 3, "name": "Season 3"},
+            {"seasonNumber": 4, "name": "Season 4"},
         ],
         "mediaInfo": {
-            "seasons": [{"seasonNumber": 1, "status": 5}],  # S1 available
+            "seasons": [
+                {"seasonNumber": 1, "status": 5},  # S1 available
+                {"seasonNumber": 4, "status": 3},  # monitored in Sonarr, no request
+            ],
             "requests": [{"status": 1, "seasons": [{"seasonNumber": 2}]}],  # S2 requested
         },
     }
@@ -472,10 +476,14 @@ async def test_tv_details_marks_available_and_requested_seasons():
         await client.aclose()
 
     by_num = {s.season_number: s for s in details.seasons}
-    assert set(by_num) == {1, 2, 3}  # special (0) excluded
+    assert set(by_num) == {1, 2, 3, 4}  # special (0) excluded
     assert by_num[1].available and not by_num[1].requested
     assert by_num[2].requested and not by_num[2].available
     assert not by_num[3].available and not by_num[3].requested
+    # PROCESSING without a matching request is Sonarr monitoring, not a Seerr
+    # request — otherwise the picker disables Request and offers a dead
+    # "Notify me" button.
+    assert by_num[4].processing and not by_num[4].requested
 
 
 # -- get_media_requests ----------------------------------------------------
