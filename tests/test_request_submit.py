@@ -3,7 +3,13 @@ from types import SimpleNamespace
 import pytest
 
 from vaultrequestrr.cogs.requests import RequestCog
-from vaultrequestrr.seerr import QuotaStatus, SearchResult, SeerrError, UserQuota
+from vaultrequestrr.seerr import (
+    MediaSummary,
+    QuotaStatus,
+    SearchResult,
+    SeerrError,
+    UserQuota,
+)
 
 
 def _quota(remaining):
@@ -12,10 +18,11 @@ def _quota(remaining):
 
 
 class FakeSeerr:
-    def __init__(self, quota=None, quota_exc=None, created_status=None):
+    def __init__(self, quota=None, quota_exc=None, created_status=None, summary=None):
         self._quota = quota
         self._quota_exc = quota_exc
         self._created_status = created_status
+        self._summary = summary
         self.created = []
         self.overrides = []
         self.updates = []
@@ -24,6 +31,9 @@ class FakeSeerr:
         if self._quota_exc:
             raise self._quota_exc
         return self._quota
+
+    async def get_media_summary(self, media_type, tmdb_id):
+        return self._summary
 
     async def search(self, title, media_type):
         return [SearchResult(media_type, 603, title, "1999", "x", None, None)]
@@ -182,6 +192,40 @@ async def test_submit_proceeds_when_quota_lookup_fails():
 
 
 @pytest.mark.asyncio
+async def test_submit_confirmation_uses_rich_metadata():
+    summary = MediaSummary(
+        media_type="tv",
+        tmdb_id=94605,
+        title="Invincible",
+        release_date="2021-03-26",
+        runtime=45,
+        genres=["Animation", "Drama"],
+        overview="A teenager becomes a hero.",
+        poster_url="https://image.tmdb.org/t/p/w300/poster.jpg",
+        status="Returning Series",
+        networks=["Prime Video"],
+        tvdb_id=12345,
+        number_of_seasons=3,
+        number_of_episodes=24,
+    )
+    seerr = FakeSeerr(quota=_quota(3), summary=summary)
+    cog = _cog(seerr, FakeStore())
+    inter = FakeInteraction()
+    result = SearchResult("tv", 94605, "Invincible", "2021", "x", None, None)
+
+    await cog._submit(inter, "tv", result, [2], user_id=7)
+
+    body = inter.edits[-1]["embeds"][-1]
+    fields = {field.name: field.value for field in body.fields}
+    assert body.title == "Invincible (2021)"
+    assert fields["Network"] == "Prime Video"
+    assert fields["Show status"] == "Returning Series"
+    assert fields["Seasons"] == "Season 2"
+    assert "thetvdb.com" in fields["Links"]
+    assert "Seerr request #77" in body.footer.text
+
+
+@pytest.mark.asyncio
 async def test_submit_pending_notifies_admins():
     seerr = FakeSeerr(quota=_quota(3), created_status=1)  # REQUEST_PENDING
     notif = FakeNotifications()
@@ -308,6 +352,7 @@ async def test_search_flow_is_public_when_enabled():
 
     assert inter.defer_kwargs == [{"ephemeral": False, "thinking": True}]
     assert inter.followups and inter.followups[0][1]["ephemeral"] is False
+    assert inter.followups[0][1]["embeds"]  # poster/metadata previews
 
 
 @pytest.mark.asyncio

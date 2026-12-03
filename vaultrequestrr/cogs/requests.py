@@ -9,6 +9,7 @@ Flow:
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import discord
@@ -29,6 +30,7 @@ from ..seerr import (
     STATUS_PARTIALLY_AVAILABLE,
     STATUS_PENDING,
     STATUS_PROCESSING,
+    MediaSummary,
     SearchResult,
     SeasonInfo,
     SeerrError,
@@ -43,6 +45,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_SELECT_OPTIONS = 25
+# Search results get a poster/metadata preview each, so page smaller than the
+# 25-option Discord select limit. Eight embeds keeps a page scannable and leaves
+# room under Discord's ten-embed message cap.
+RESULTS_PER_PAGE = 8
 INTERACTION_TIMEOUT = 180.0  # seconds before the ephemeral controls expire
 
 
@@ -248,9 +254,10 @@ class RequestCog(commands.Cog):
             return
 
         view = ResultSelectView(self, media_type, results, anime=anime)
-        suffix = f" — {view.page_label()}" if len(results) > MAX_SELECT_OPTIONS else ""
+        suffix = f" — {view.page_label()}" if len(results) > RESULTS_PER_PAGE else ""
         await interaction.followup.send(
             f"Found {len(results)} result(s) for **{title}**, pick one{suffix}:",
+            embeds=view.preview_embeds(),
             view=view,
             ephemeral=ephemeral,
         )
@@ -372,6 +379,10 @@ class RequestCog(commands.Cog):
                     int(request_id), media_type, result, seasons, override, created
                 )
 
+        summary = await self._load_media_summary(media_type, result.tmdb_id)
+        seerr_url = _seerr_url(self.bot)
+        status_value, status_color = request_status_display(REQUEST_PENDING, None)
+
         await self._announce_request(
             interaction,
             result,
@@ -379,17 +390,21 @@ class RequestCog(commands.Cog):
             pending=pending,
             routed_anime=routed_anime,
             request_id=int(request_id) if request_id is not None else None,
+            summary=summary,
+            seerr_url=seerr_url,
         )
 
-        embeds = _success_embeds(result, seasons)
-        body = embeds[-1]  # the details embed sits below the poster banner
-        if routed_anime:
-            body.add_field(name="Library", value="🎌 Anime", inline=False)
-        body.add_field(
-            name="Status",
-            value=request_status_display(REQUEST_PENDING, None)[0],
-            inline=False,
+        embeds = _success_embeds(
+            result,
+            seasons,
+            summary=summary,
+            request_id=int(request_id) if request_id is not None else None,
+            seerr_url=seerr_url,
+            status_value=status_value,
+            status_color=status_color,
+            routed_anime=routed_anime,
         )
+        body = embeds[-1]  # the details embed sits below the poster banner
         if user_id is not None:
             try:
                 quota = await self.bot.seerr.get_quota(user_id)
@@ -404,6 +419,25 @@ class RequestCog(commands.Cog):
             await remember_interaction_message(
                 self.bot, int(request_id), interaction
             )
+
+    async def _load_media_summary(
+        self, media_type: str, tmdb_id: int
+    ) -> MediaSummary | None:
+        """Best-effort TMDB metadata for a richer confirmation card.
+
+        A metadata lookup must never fail the request itself; the card falls
+        back to the search result's title/overview/poster.
+        """
+        getter = getattr(self.bot.seerr, "get_media_summary", None)
+        if getter is None:
+            return None
+        try:
+            return await getter(media_type, tmdb_id)
+        except Exception as exc:  # noqa: BLE001 - metadata is best-effort only
+            logger.debug(
+                "Could not load media metadata for %s/%s: %s", media_type, tmdb_id, exc
+            )
+            return None
 
     async def handle_notify(
         self,
@@ -538,6 +572,8 @@ class RequestCog(commands.Cog):
         pending: bool,
         routed_anime: bool,
         request_id: int | None,
+        summary: MediaSummary | None = None,
+        seerr_url: str | None = None,
     ) -> None:
         """Post an optional standalone request announcement card.
 
@@ -609,6 +645,9 @@ class RequestCog(commands.Cog):
                     result,
                     seasons,
                     routed_anime=routed_anime,
+                    summary=summary,
+                    request_id=request_id,
+                    seerr_url=seerr_url,
                 )
             )
             if request_id is not None:
@@ -637,22 +676,40 @@ class ResultSelectView(discord.ui.View):
         self._cog = cog
         self._media_type = media_type
         self._anime = anime
-        self._results = results
+        # De-duplicate once here so page counts, preview embeds and select
+        # options always describe the same set of titles.
+        unique: list[SearchResult] = []
+        seen: set[int] = set()
+        for result in results:
+            if result.tmdb_id in seen:
+                continue
+            seen.add(result.tmdb_id)
+            unique.append(result)
+        self._results = unique
         self._page = 0
         self._render()
 
     @property
     def _max_page(self) -> int:
-        return max((len(self._results) - 1) // MAX_SELECT_OPTIONS, 0)
+        return max((len(self._results) - 1) // RESULTS_PER_PAGE, 0)
+
+    def _page_results(self) -> list[SearchResult]:
+        start = self._page * RESULTS_PER_PAGE
+        return self._results[start : start + RESULTS_PER_PAGE]
 
     def _render(self) -> None:
         self.clear_items()
-        start = self._page * MAX_SELECT_OPTIONS
-        page_results = self._results[start : start + MAX_SELECT_OPTIONS]
+        page_results = self._page_results()
         self.add_item(ResultSelect(self._cog, self._media_type, page_results, anime=self._anime))
-        if len(self._results) > MAX_SELECT_OPTIONS:
+        if len(self._results) > RESULTS_PER_PAGE:
             self.add_item(_PageButton(-1, "◀ Prev", disabled=self._page == 0))
             self.add_item(_PageButton(+1, "Next ▶", disabled=self._page >= self._max_page))
+
+    def preview_embeds(self) -> list[discord.Embed]:
+        """Poster + metadata previews for the current page of results."""
+        return _result_preview_embeds(
+            self._page_results(), start=self._page * RESULTS_PER_PAGE
+        )
 
     def page_label(self) -> str:
         return f"Page {self._page + 1}/{self._max_page + 1}"
@@ -668,7 +725,9 @@ class _PageButton(discord.ui.Button):
         view._page = max(0, min(view._page + self._delta, view._max_page))
         view._render()
         await interaction.response.edit_message(
-            content=f"Pick a title — {view.page_label()}:", view=view
+            content=f"Pick a title — {view.page_label()}:",
+            embeds=view.preview_embeds(),
+            view=view,
         )
 
 
@@ -694,6 +753,8 @@ class ResultSelect(discord.ui.Select):
         options = []
         for r in results:
             emoji, status_text = _status_emoji_text(r.status)
+            if r.requested and not r.available:
+                status_text = f"{status_text} — Notify me available"
             description = " · ".join(
                 part for part in (status_text, _truncate(r.overview or "", 80)) if part
             )
@@ -716,7 +777,7 @@ class ResultSelect(discord.ui.Select):
         if media_type == "movie":
             view = ConfirmView(self._cog, "movie", result, seasons=None, anime=self._anime)
             await interaction.response.edit_message(
-                content=None, embed=_media_embed(result), view=view
+                content=None, embed=view.embed(), view=view
             )
             return
 
@@ -730,20 +791,20 @@ class ResultSelect(discord.ui.Select):
             )
             return
 
+        allow_all = self._cog.bot.runtime.allow_all_seasons
         if not details.seasons:
             # No discrete seasons — request the whole show.
             view = ConfirmView(self._cog, "tv", result, seasons="all", anime=self._anime)
             await interaction.edit_original_response(
-                content=None, embed=_media_embed(result), view=view
+                content=None, embed=view.embed(), view=view
             )
             return
 
         view = SeasonSelectView(
-            self._cog, result, details, anime=self._anime,
-            allow_all=self._cog.bot.runtime.allow_all_seasons,
+            self._cog, result, details, anime=self._anime, allow_all=allow_all
         )
         await interaction.edit_original_response(
-            content=None, embed=_media_embed(result), view=view
+            content=None, embed=view.build_embed(), view=view
         )
 
 
@@ -755,9 +816,11 @@ class SeasonSelectView(discord.ui.View):
         super().__init__(timeout=INTERACTION_TIMEOUT)
         self._cog = cog
         self._result = result
+        self._details = details
         self._anime = anime
         # When "All seasons" is disabled (admin setting, for season-quota
-        # servers) users start with nothing selected and must pick seasons.
+        # servers) users start with nothing selected and may pick exactly one
+        # season per request.
         self.allow_all = allow_all
         self.selected: list[int] | str = "all" if allow_all else []
         self._available = {s.season_number for s in details.seasons if s.available}
@@ -769,24 +832,105 @@ class SeasonSelectView(discord.ui.View):
     def _selected_numbers(self) -> set[int]:
         return set(self._all) if self.selected == "all" else set(self.selected)
 
+    def _note(self) -> tuple[str, str] | None:
+        """Explain the current partial/complete request state in the embed."""
+        selected = self._selected_numbers()
+        settled = self._available | self._requested
+        if not selected:
+            if not self.allow_all and self._all and self._all <= settled:
+                if self._all <= self._available:
+                    return (
+                        "All seasons available",
+                        "Every season is already available on your server.",
+                    )
+                return (
+                    "All seasons requested",
+                    "Every season is already requested on Seerr. Pick a season "
+                    "below and press **Notify me** to be notified when it lands.",
+                )
+            if not self.allow_all:
+                return (
+                    "Pick a season",
+                    "Choose exactly one season below to request it.",
+                )
+            return None
+
+        missing = selected - settled
+        requested = selected & self._requested
+        available = selected & self._available
+
+        if not missing:
+            if requested and available:
+                return (
+                    "Already handled",
+                    "Some selected seasons are already available and some are "
+                    "already requested. Press **Notify me** for the seasons still "
+                    "in flight.",
+                )
+            if requested:
+                noun = "season is" if len(selected) == 1 else "seasons are"
+                return (
+                    "Already requested",
+                    f"The selected {noun} already requested on Seerr. "
+                    "Press **Notify me** to get a DM when it becomes available.",
+                )
+            return (
+                "Already available",
+                "The selected season(s) are already available on your server.",
+            )
+        if requested:
+            return (
+                "Partly requested",
+                "Some selected seasons are already requested. **Notify me** "
+                "follows the ones already in flight; **Request** submits the "
+                "selected seasons to Seerr.",
+            )
+        return None
+
+    def build_embed(self) -> discord.Embed:
+        return _season_picker_embed(
+            self._result,
+            self._details,
+            allow_all=self.allow_all,
+            note=self._note(),
+        )
+
     def update_request_state(self) -> None:
         """Disable Request when every selected season is already available or requested."""
-        # Seasons there's nothing to do for: already on the server or already in flight.
-        settled = self._available | self._requested
-        if self._all and self._all <= settled:
-            self.request.disabled = True
-            self.request.label = (
-                "All seasons available"
-                if self._all <= self._available
-                else "All seasons requested"
-            )
-        else:
-            self.request.disabled = not (self._selected_numbers() - settled)
-            self.request.label = "Request"
-
         selected = self._selected_numbers()
+        settled = self._available | self._requested
+        missing = selected - settled
+
+        # With "All seasons" enabled, keep the helpful whole-show labels.
+        if self.allow_all and self._all and self._all <= settled:
+            self.request.disabled = True
+            if self._all <= self._available:
+                self.request.label = "All seasons available"
+            elif self._all <= self._requested:
+                self.request.label = "All seasons requested"
+            else:
+                self.request.label = "All seasons handled"
+        else:
+            self.request.disabled = not missing
+            if not selected:
+                self.request.label = "Request"
+            elif not missing:
+                if selected <= self._available:
+                    self.request.label = "Already available"
+                elif selected <= self._requested:
+                    self.request.label = "Already requested"
+                else:
+                    self.request.label = "Already handled"
+            else:
+                self.request.label = "Request"
+
         self.notify.disabled = not (selected & self._requested)
         self.notify.label = "Notify me"
+        self.notify.style = (
+            discord.ButtonStyle.primary
+            if not self.notify.disabled
+            else discord.ButtonStyle.secondary
+        )
 
     @discord.ui.button(label="Request", style=discord.ButtonStyle.success, row=1)
     async def request(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
@@ -808,7 +952,13 @@ class SeasonSelectView(discord.ui.View):
 class SeasonSelect(discord.ui.Select):
     def __init__(self, details: TvDetails, *, allow_all: bool = True) -> None:
         options = (
-            [discord.SelectOption(label="All seasons", value="all")] if allow_all else []
+            [discord.SelectOption(
+                label="All seasons",
+                value="all",
+                description="Request every season in one go",
+            )]
+            if allow_all
+            else []
         )
         seen: set[int] = set()
         for season in details.seasons:
@@ -822,15 +972,19 @@ class SeasonSelect(discord.ui.Select):
                 discord.SelectOption(
                     label=_truncate(season.name or f"Season {season.season_number}", 100),
                     value=str(season.season_number),
-                    description=status_text,
+                    description=_season_option_description(season, status_text),
                     emoji=emoji,
                 )
             )
         super().__init__(
-            placeholder="Choose season(s) (default: all)…" if allow_all else "Choose season(s)…",
+            placeholder=(
+                "Choose season(s) (default: all)…"
+                if allow_all
+                else "Pick exactly one season…"
+            ),
             options=options,
             min_values=1,
-            max_values=len(options),
+            max_values=len(options) if allow_all else 1,
         )
         # Mirror SeasonSelectView's default state: "All seasons" when offered,
         # otherwise an empty selection the user has to fill in.
@@ -857,7 +1011,7 @@ class SeasonSelect(discord.ui.Select):
             view.selected = [int(v) for v in self.values if v != "all"]
         self._sync_defaults(view.selected)
         view.update_request_state()
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(embed=view.build_embed(), view=view)
 
 
 class ConfirmView(discord.ui.View):
@@ -888,8 +1042,27 @@ class ConfirmView(discord.ui.View):
             self.request.disabled = True
             self.request.label = "Already requested"
             self.notify.disabled = False
+            self.notify.label = "Notify me"
+            self.notify.style = discord.ButtonStyle.primary
         else:
             self.notify.disabled = True
+
+    def embed(self) -> discord.Embed:
+        if self._result.available:
+            note = (
+                "Already available",
+                "This title is already available on your server.",
+            )
+        elif self._result.requested:
+            note = (
+                "Already requested",
+                "The Request button is disabled because this title is already "
+                "requested on Seerr. Press **Notify me** to get a DM when it "
+                "becomes available.",
+            )
+        else:
+            note = None
+        return _media_embed(self._result, note=note)
 
     @discord.ui.button(label="Request", style=discord.ButtonStyle.success)
     async def request(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
@@ -967,16 +1140,161 @@ class PlexLinkModal(discord.ui.Modal, title="Link your Plex account"):
 # ---------------------------------------------------------------------------
 
 
-def _media_embed(result: SearchResult) -> discord.Embed:
+def _result_preview_embeds(
+    results: list[SearchResult], *, start: int = 0
+) -> list[discord.Embed]:
+    """Poster-rich previews for one page of search results.
+
+    Discord select options cannot carry images, so each result also gets a
+    compact embed with its poster, type, Seerr status and a short overview.
+    """
+    embeds: list[discord.Embed] = []
+    for number, result in enumerate(results, start=start + 1):
+        emoji, status_text = _status_emoji_text(result.status)
+        if result.requested and not result.available:
+            status_text = f"{status_text} — Notify me available"
+        kind = "📺 TV show" if result.media_type == "tv" else "🎬 Movie"
+        lines = [" · ".join(part for part in (kind, status_text) if part)]
+        if result.overview:
+            lines.append(_truncate(result.overview, 180))
+        title = _truncate(
+            f"{number}. {result.title}" + (f" ({result.year})" if result.year else ""),
+            256,
+        )
+        embed = discord.Embed(
+            title=title,
+            description="\n".join(lines),
+            color=_status_color(result.status),
+        )
+        if result.poster_url:
+            embed.set_thumbnail(url=result.poster_url)
+        embeds.append(embed)
+    return embeds
+
+
+def _media_embed(
+    result: SearchResult, *, note: tuple[str, str] | None = None
+) -> discord.Embed:
     title = result.title + (f" ({result.year})" if result.year else "")
-    embed = discord.Embed(title=title, description=_truncate(result.overview or "", 400) or None)
+    embed = discord.Embed(
+        title=title, description=_truncate(result.overview or "", 400) or None
+    )
     if result.poster_url:
         embed.set_thumbnail(url=result.poster_url)
+    embed.add_field(name="Type", value=_media_kind(result.media_type), inline=True)
+    _emoji, status_text = _status_emoji_text(result.status)
+    if status_text:
+        embed.add_field(name="Seerr status", value=status_text, inline=True)
+    if note is not None:
+        embed.add_field(name=note[0], value=note[1], inline=False)
     if result.available:
         embed.set_footer(text="Already available on your server")
     elif result.requested:
         embed.set_footer(text="Already requested")
     return embed
+
+
+def _season_option_description(
+    season: SeasonInfo, status_text: str | None
+) -> str | None:
+    """Compact season metadata for the dropdown option description."""
+    parts: list[str] = []
+    if season.episode_count:
+        parts.append(
+            f"{season.episode_count} episode"
+            + ("" if season.episode_count == 1 else "s")
+        )
+    if season.air_date:
+        parts.append(season.air_date[:10])
+    if status_text:
+        parts.append(status_text)
+    return _truncate(" · ".join(parts), 100) or None
+
+
+def _season_picker_embed(
+    result: SearchResult,
+    details: TvDetails,
+    *,
+    allow_all: bool,
+    note: tuple[str, str] | None = None,
+) -> discord.Embed:
+    """TV detail view used above the season dropdown."""
+    title = result.title + (f" ({result.year})" if result.year else "")
+    overview = details.overview or result.overview
+    embed = discord.Embed(
+        title=title, description=_truncate(overview or "", 500) or None
+    )
+    poster = details.poster_url or result.poster_url
+    if poster:
+        embed.set_thumbnail(url=poster)
+
+    embed.add_field(name="Type", value="📺 TV show", inline=True)
+    _emoji, status_text = _status_emoji_text(result.status)
+    if status_text:
+        embed.add_field(name="Seerr status", value=status_text, inline=True)
+    if details.networks:
+        embed.add_field(
+            name="Network",
+            value=_truncate(", ".join(details.networks[:3]), 1024),
+            inline=True,
+        )
+    if details.status:
+        embed.add_field(name="Show status", value=details.status, inline=True)
+    if details.first_air_date:
+        embed.add_field(name="First aired", value=details.first_air_date[:10], inline=True)
+    if details.genres:
+        embed.add_field(
+            name="Genres",
+            value=_truncate(", ".join(details.genres[:5]), 1024),
+            inline=True,
+        )
+
+    season_count = details.number_of_seasons or len(details.seasons)
+    series_bits = [
+        f"{season_count} season" + ("" if season_count == 1 else "s")
+    ]
+    if details.number_of_episodes:
+        series_bits.append(f"{details.number_of_episodes} episodes")
+    embed.add_field(name="Series", value=" · ".join(series_bits), inline=True)
+
+    guide = _season_guide(details)
+    if guide:
+        embed.add_field(
+            name="Season guide", value=_truncate(guide, 1024), inline=False
+        )
+    if note is not None:
+        embed.add_field(name=note[0], value=note[1], inline=False)
+
+    if allow_all:
+        embed.set_footer(text="Pick one or more seasons, or leave it on All seasons.")
+    else:
+        embed.set_footer(text="Pick exactly one season per request.")
+    return embed
+
+
+def _season_guide(details: TvDetails) -> str:
+    lines: list[str] = []
+    shown = 0
+    for season in details.seasons:
+        if shown >= 12:
+            lines.append(f"…and {len(details.seasons) - shown} more")
+            break
+        emoji, status_text = _season_emoji_text(season)
+        name = season.name or f"Season {season.season_number}"
+        bits: list[str] = []
+        if season.episode_count:
+            bits.append(
+                f"{season.episode_count} episode"
+                + ("" if season.episode_count == 1 else "s")
+            )
+        if season.air_date:
+            bits.append(season.air_date[:10])
+        if status_text:
+            bits.append(status_text)
+        suffix = f" — {' · '.join(bits)}" if bits else ""
+        lines.append(f"{emoji or '•'} **{name}**{suffix}")
+        shown += 1
+    return "\n".join(lines)
 
 
 def _season_numbers_from_created(
@@ -1001,67 +1319,211 @@ def _public_request_embeds(
     seasons: list[int] | str | None,
     *,
     routed_anime: bool,
+    summary: MediaSummary | None = None,
+    request_id: int | None = None,
+    seerr_url: str | None = None,
 ) -> list[discord.Embed]:
     """A public “someone requested this” card, independent of the ephemeral flow."""
     title = result.title + (f" ({result.year})" if result.year else "")
     status, color = request_status_display(REQUEST_PENDING, None)
     heading = "🆕 New request"
+    overview = (summary.overview if summary is not None else None) or result.overview
+    poster = result.poster_url or (
+        summary.poster_url if summary is not None else None
+    )
 
     embeds: list[discord.Embed] = []
-    if result.poster_url:
+    if poster:
         banner = discord.Embed(title=heading, color=color)
-        banner.set_image(url=result.poster_url)
+        banner.set_image(url=poster)
         embeds.append(banner)
-        body = discord.Embed(title=title, color=color)
+        body = discord.Embed(
+            title=title,
+            description=_truncate(overview or "", 500) or None,
+            color=color,
+        )
     else:
-        body = discord.Embed(title=f"{heading} — {title}", color=color)
+        body = discord.Embed(
+            title=f"{heading} — {title}",
+            description=_truncate(overview or "", 500) or None,
+            color=color,
+        )
 
     body.add_field(
         name="Requested by",
         value=getattr(user, "display_name", None) or getattr(user, "name", "Someone"),
         inline=True,
     )
-    body.add_field(
-        name="Type",
-        value="📺 TV show" if result.media_type == "tv" else "🎬 Movie",
-        inline=True,
-    )
-    if isinstance(seasons, list) and seasons:
-        body.add_field(name="Seasons", value=", ".join(str(s) for s in seasons), inline=True)
-    elif seasons == "all":
-        body.add_field(name="Seasons", value="All", inline=True)
     body.add_field(name="Status", value=status, inline=False)
+    _add_media_metadata(body, result, summary)
+    seasons_label = _seasons_label(seasons)
+    if seasons_label:
+        body.add_field(name="Seasons", value=seasons_label, inline=True)
     if routed_anime:
         body.add_field(name="Library", value="🎌 Anime", inline=False)
-    body.set_footer(text="VaultRequestrr")
+    _add_links(body, result, summary, seerr_url)
+    body.set_footer(text=_request_footer(request_id))
     embeds.append(body)
     return embeds
 
 
-def _success_embeds(result: SearchResult, seasons: list[int] | str | None) -> list[discord.Embed]:
+def _success_embeds(
+    result: SearchResult,
+    seasons: list[int] | str | None,
+    *,
+    summary: MediaSummary | None = None,
+    request_id: int | None = None,
+    seerr_url: str | None = None,
+    status_value: str | None = None,
+    status_color: discord.Color | None = None,
+    routed_anime: bool = False,
+) -> list[discord.Embed]:
     title = result.title + (f" ({result.year})" if result.year else "")
     heading = "✅ Request submitted"
-    description = f"**{title}** has been requested."
-    color = discord.Color.green()
+    if status_value is None or status_color is None:
+        status_value, status_color = request_status_display(REQUEST_PENDING, None)
+    color = status_color
+    overview = (summary.overview if summary is not None else None) or result.overview
+    poster = result.poster_url or (
+        summary.poster_url if summary is not None else None
+    )
 
     # Discord renders a full-width embed image at the bottom of its embed, so to
     # get prominent artwork *above* the text we stack two embeds: a banner
     # (heading + full-width poster) on top, then the details below it.
     embeds: list[discord.Embed] = []
-    if result.poster_url:
+    if poster:
         banner = discord.Embed(title=heading, color=color)
-        banner.set_image(url=result.poster_url)
+        banner.set_image(url=poster)
         embeds.append(banner)
-        body = discord.Embed(description=description, color=color)
+        body = discord.Embed(
+            title=title,
+            description=_truncate(overview or "", 500) or None,
+            color=color,
+        )
     else:
-        body = discord.Embed(title=heading, description=description, color=color)
+        body = discord.Embed(
+            title=f"{heading} — {title}",
+            description=_truncate(overview or "", 500) or None,
+            color=color,
+        )
 
-    if isinstance(seasons, list) and seasons:
-        body.add_field(name="Seasons", value=", ".join(str(s) for s in seasons))
-    elif seasons == "all":
-        body.add_field(name="Seasons", value="All")
+    body.add_field(name="Status", value=status_value, inline=False)
+    _add_media_metadata(body, result, summary)
+    seasons_label = _seasons_label(seasons)
+    if seasons_label:
+        body.add_field(name="Seasons", value=seasons_label, inline=True)
+    if routed_anime:
+        body.add_field(name="Library", value="🎌 Anime", inline=False)
+    _add_links(body, result, summary, seerr_url)
+    body.set_footer(text=_request_footer(request_id))
     embeds.append(body)
     return embeds
+
+
+def _add_media_metadata(
+    embed: discord.Embed,
+    result: SearchResult,
+    summary: MediaSummary | None,
+) -> None:
+    """Append TMDB-derived facts shared by request/announcement cards."""
+    embed.add_field(name="Type", value=_media_kind(result.media_type), inline=True)
+    if summary is None:
+        return
+
+    if summary.networks:
+        label = "Network" if result.media_type == "tv" else "Studio"
+        embed.add_field(
+            name=label,
+            value=_truncate(", ".join(summary.networks[:3]), 1024),
+            inline=True,
+        )
+    if summary.status:
+        label = "Show status" if result.media_type == "tv" else "Release status"
+        embed.add_field(name=label, value=summary.status, inline=True)
+    if summary.release_date:
+        label = "First aired" if result.media_type == "tv" else "Released"
+        embed.add_field(name=label, value=summary.release_date[:10], inline=True)
+    if summary.runtime:
+        label = "Episode runtime" if result.media_type == "tv" else "Runtime"
+        embed.add_field(name=label, value=f"{summary.runtime} min", inline=True)
+    if summary.genres:
+        embed.add_field(
+            name="Genres",
+            value=_truncate(", ".join(summary.genres[:5]), 1024),
+            inline=True,
+        )
+    if result.media_type == "tv" and summary.number_of_seasons:
+        series = f"{summary.number_of_seasons} seasons"
+        if summary.number_of_episodes:
+            series += f" · {summary.number_of_episodes} episodes"
+        embed.add_field(name="Series", value=series, inline=True)
+
+
+def _add_links(
+    embed: discord.Embed,
+    result: SearchResult,
+    summary: MediaSummary | None,
+    seerr_url: str | None,
+) -> None:
+    kind = "tv" if result.media_type == "tv" else "movie"
+    links: list[str] = []
+    if seerr_url:
+        links.append(
+            f"[View on Seerr]({seerr_url.rstrip('/')}/{kind}/{result.tmdb_id})"
+        )
+    if summary is not None and summary.tvdb_id and result.media_type == "tv":
+        links.append(
+            f"[TheTVDB](https://thetvdb.com/?tab=series&id={summary.tvdb_id})"
+        )
+    if summary is not None and summary.imdb_id:
+        links.append(f"[IMDb](https://www.imdb.com/title/{summary.imdb_id}/)")
+    links.append(
+        f"[TMDB](https://www.themoviedb.org/{kind}/{result.tmdb_id})"
+    )
+    embed.add_field(name="Links", value=" · ".join(links), inline=False)
+
+
+def _request_footer(request_id: int | None, *, now: datetime | None = None) -> str:
+    now = now or datetime.now(timezone.utc)
+    parts = ["VaultRequestrr"]
+    if request_id is not None:
+        parts.append(f"Seerr request #{request_id}")
+    parts.append(f"<t:{int(now.timestamp())}:f>")
+    return " · ".join(parts)
+
+
+def _media_kind(media_type: str) -> str:
+    return "📺 TV show" if media_type == "tv" else "🎬 Movie"
+
+
+def _seasons_label(seasons: list[int] | str | None) -> str | None:
+    if isinstance(seasons, list) and seasons:
+        noun = "Season" if len(seasons) == 1 else "Seasons"
+        return f"{noun} {', '.join(str(s) for s in seasons)}"
+    if seasons == "all":
+        return "All seasons"
+    return None
+
+
+def _seerr_url(bot) -> str | None:  # type: ignore[no-untyped-def]
+    """The public Seerr base URL, when the bot exposes one."""
+    url = getattr(bot, "seerr_url", None)
+    if isinstance(url, str) and url.strip():
+        return url.rstrip("/")
+    config = getattr(bot, "config", None)
+    url = getattr(config, "seerr_url", None) if config is not None else None
+    return url.rstrip("/") if isinstance(url, str) and url.strip() else None
+
+
+def _status_color(status: int | None) -> discord.Color:
+    if status == STATUS_AVAILABLE:
+        return discord.Color.green()
+    if status == STATUS_PARTIALLY_AVAILABLE:
+        return discord.Color.gold()
+    if status in (STATUS_PENDING, STATUS_PROCESSING):
+        return discord.Color.blurple()
+    return discord.Color.dark_grey()
 
 
 def _status_emoji_text(status: int | None) -> tuple[str | None, str | None]:

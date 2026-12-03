@@ -111,6 +111,10 @@ class SeasonInfo:
     name: str | None = None
     available: bool = False
     requested: bool = False
+    episode_count: int | None = None
+    air_date: str | None = None
+    overview: str | None = None
+    poster_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +122,17 @@ class TvDetails:
     tmdb_id: int
     title: str
     seasons: list[SeasonInfo] = field(default_factory=list)
+    # Show-level metadata, straight from TMDB via Seerr. All optional so older
+    # servers that omit a field still render a useful picker.
+    overview: str | None = None
+    poster_url: str | None = None
+    first_air_date: str | None = None
+    status: str | None = None
+    networks: list[str] = field(default_factory=list)
+    genres: list[str] = field(default_factory=list)
+    number_of_seasons: int | None = None
+    number_of_episodes: int | None = None
+    tvdb_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +146,13 @@ class MediaSummary:
     genres: list[str]
     overview: str | None
     poster_url: str | None
+    # Extra metadata used by the rich Discord request cards.
+    status: str | None = None
+    networks: list[str] = field(default_factory=list)
+    tvdb_id: int | None = None
+    imdb_id: str | None = None
+    number_of_seasons: int | None = None
+    number_of_episodes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -425,19 +447,45 @@ class SeerrClient:
                 STATUS_PROCESSING,
                 STATUS_PARTIALLY_AVAILABLE,
             )
+            poster = s.get("posterPath")
             seasons.append(
                 SeasonInfo(
                     season_number=number,
                     name=s.get("name"),
                     available=available,
                     requested=requested and not available,
+                    episode_count=s.get("episodeCount"),
+                    air_date=s.get("airDate") or None,
+                    overview=s.get("overview") or None,
+                    poster_url=(
+                        f"https://image.tmdb.org/t/p/w300{poster}" if poster else None
+                    ),
                 )
             )
 
+        external = data.get("externalIds") or {}
+        poster = data.get("posterPath")
         return TvDetails(
             tmdb_id=tmdb_id,
             title=data.get("name") or data.get("title") or str(tmdb_id),
             seasons=seasons,
+            overview=data.get("overview") or None,
+            poster_url=f"https://image.tmdb.org/t/p/w500{poster}" if poster else None,
+            first_air_date=data.get("firstAirDate") or None,
+            status=data.get("status") or None,
+            networks=[
+                n.get("name")
+                for n in (data.get("networks") or [])
+                if isinstance(n, dict) and n.get("name")
+            ],
+            genres=[
+                g.get("name")
+                for g in (data.get("genres") or [])
+                if isinstance(g, dict) and g.get("name")
+            ],
+            number_of_seasons=_optional_int(data.get("numberOfSeasons")),
+            number_of_episodes=_optional_int(data.get("numberOfEpisodes")),
+            tvdb_id=_optional_int(external.get("tvdbId")),
         )
 
     async def get_media_requests(
@@ -523,20 +571,35 @@ class SeerrClient:
             runtimes = data.get("episodeRunTime") or []
             runtime = runtimes[0] if runtimes else None
             title = data.get("name") or data.get("title")
+            providers = data.get("networks") or []
         else:
             release = data.get("releaseDate")
             runtime = data.get("runtime")
             title = data.get("title") or data.get("name")
+            providers = data.get("productionCompanies") or []
         poster = data.get("posterPath")
+        external = data.get("externalIds") or {}
         return MediaSummary(
             media_type=media_type,
             tmdb_id=tmdb_id,
             title=title,
             release_date=release or None,
             runtime=runtime or None,
-            genres=[g.get("name") for g in (data.get("genres") or []) if g.get("name")],
+            genres=[
+                g.get("name") for g in (data.get("genres") or []) if g.get("name")
+            ],
             overview=data.get("overview") or None,
             poster_url=f"https://image.tmdb.org/t/p/w300{poster}" if poster else None,
+            status=data.get("status") or None,
+            networks=[
+                p.get("name")
+                for p in providers
+                if isinstance(p, dict) and p.get("name")
+            ],
+            tvdb_id=_optional_int(external.get("tvdbId")),
+            imdb_id=external.get("imdbId") or data.get("imdbId") or None,
+            number_of_seasons=_optional_int(data.get("numberOfSeasons")),
+            number_of_episodes=_optional_int(data.get("numberOfEpisodes")),
         )
 
     async def get_quota(self, user_id: int) -> UserQuota:
@@ -905,6 +968,16 @@ def _parse_version(value: str | None) -> tuple[int, int, int] | None:
     if not match:
         return None
     return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def _optional_int(value: object) -> int | None:
+    """Return an int for numeric API values; tolerate strings and nulls."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _to_search_result(raw: dict[str, Any]) -> SearchResult:

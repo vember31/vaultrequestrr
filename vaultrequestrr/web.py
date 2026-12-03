@@ -778,7 +778,7 @@ class WebDashboard:
             <label class="check"><input type="checkbox" name="track_external_requests" {_checked(rt.track_external_requests)}> Also DM for requests made in the Seerr web UI<br>
               <span class="muted small">Covers requests users make outside the bot. Only users who have linked their account (made at least one request through the bot) can be matched to a Discord account.</span></label>
             <label class="check"><input type="checkbox" name="allow_all_seasons" {_checked(rt.allow_all_seasons)}> Allow users to request “All seasons” of a show<br>
-              <span class="muted small">Untick on servers with strict season quotas — users then have to pick individual seasons.</span></label>
+              <span class="muted small">Untick on servers with strict season quotas — users then have to pick exactly one season per request.</span></label>
             <label class="check"><input type="checkbox" name="public_request_flow" {_checked(rt.public_request_flow)}> Make the request search and picker public (not ephemeral)<br>
               <span class="muted small">Everyone in the channel sees the search results, season picker and final request confirmation.</span></label>
             <label class="check"><input type="checkbox" name="public_requests" {_checked(rt.public_requests)}> Post a separate announcement card for every request<br>

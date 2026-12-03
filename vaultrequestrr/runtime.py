@@ -18,8 +18,9 @@ class RuntimeSettings:
     notify_on_issue_resolved: bool
     log_level: str
     display_timezone: str = "UTC"
-    # Whether the TV season picker offers "All seasons" (persisted; servers with
-    # strict season quotas can force users to pick individual seasons).
+    # Whether the TV season picker offers "All seasons" and multi-select
+    # (persisted; servers with strict season quotas can force one season per
+    # request).
     allow_all_seasons: bool = True
     # Also DM for requests made in the Seerr web UI (persisted). Only linked
     # users can be matched back to a Discord account.

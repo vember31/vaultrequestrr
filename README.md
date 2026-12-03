@@ -59,8 +59,13 @@ user.
 
 - **Per-user attribution** — quotas and permissions come from each user's own
   Seerr account ([Account Linking](https://github.com/vancityactivist/vaultrequestrr/wiki/Account-Linking))
-- **Requests with availability at a glance** — ✅ / 🟡 / ⏳ / 🕒 badges on search
-  results and the season picker ([Requests and Approvals](https://github.com/vancityactivist/vaultrequestrr/wiki/Requests-and-Approvals))
+- **Requests with availability at a glance** — ✅ / 🟡 / ⏳ / 🕒 badges on poster
+  previews and the season picker, plus season episode counts, air dates and a
+  season guide. Set `ALLOW_ALL_SEASONS=false` to force one season per request
+  ([Requests and Approvals](https://github.com/vancityactivist/vaultrequestrr/wiki/Requests-and-Approvals))
+- **Rich request cards** — confirmations and announcements show the overview,
+  network, show/release status, genres, and Seerr/TVDB/TMDB links, with the
+  Seerr request id and submission time in the footer.
 - **Approval workflow** — pending requests DM the admins with persistent
   Approve/Decline buttons, plus `/pending` and a dashboard queue
 - **Public request flow** — optionally make the search, season picker and

@@ -130,6 +130,101 @@ async def test_search_dedupes_across_pages():
     assert [r.tmdb_id for r in results] == [7, 8]  # 7 not repeated
 
 
+TV_DETAILS_PAYLOAD = {
+    "id": 94605,
+    "name": "Invincible",
+    "overview": "A teenager becomes a hero.",
+    "posterPath": "/poster.jpg",
+    "firstAirDate": "2021-03-26",
+    "status": "Returning Series",
+    "networks": [{"name": "Prime Video"}],
+    "genres": [{"name": "Animation"}, {"name": "Drama"}],
+    "numberOfSeasons": 3,
+    "numberOfEpisodes": 24,
+    "episodeRunTime": [45],
+    "externalIds": {"tvdbId": 12345, "imdbId": "tt6741278"},
+    "mediaInfo": {
+        "seasons": [
+            {"seasonNumber": 1, "status": 5},  # available
+            {"seasonNumber": 2, "status": 3},  # processing
+        ],
+        "requests": [
+            {"status": 1, "seasons": [{"seasonNumber": 3}]},  # pending
+        ],
+    },
+    "seasons": [
+        {"seasonNumber": 0, "name": "Specials"},
+        {
+            "seasonNumber": 1,
+            "name": "Season 1",
+            "episodeCount": 8,
+            "airDate": "2021-03-26",
+            "overview": "Season one overview",
+            "posterPath": "/s1.jpg",
+        },
+        {"seasonNumber": 2, "name": "Season 2", "episodeCount": 8, "airDate": "2023-11-03"},
+        {"seasonNumber": 3, "name": "Season 3", "episodeCount": 8},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_tv_details_include_season_and_show_metadata():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/tv/94605"
+        return httpx.Response(200, json=TV_DETAILS_PAYLOAD)
+
+    client = make_client(handler)
+    try:
+        details = await client.get_tv_details(94605)
+    finally:
+        await client.aclose()
+
+    assert details.title == "Invincible"
+    assert details.overview == "A teenager becomes a hero."
+    assert details.poster_url.endswith("/poster.jpg")
+    assert details.first_air_date == "2021-03-26"
+    assert details.status == "Returning Series"
+    assert details.networks == ["Prime Video"]
+    assert details.genres == ["Animation", "Drama"]
+    assert details.number_of_seasons == 3
+    assert details.number_of_episodes == 24
+    assert details.tvdb_id == 12345
+
+    # Season 0 (specials) is intentionally hidden.
+    assert [s.season_number for s in details.seasons] == [1, 2, 3]
+    season1 = details.seasons[0]
+    assert season1.available and not season1.requested
+    assert season1.episode_count == 8
+    assert season1.air_date == "2021-03-26"
+    assert season1.overview == "Season one overview"
+    assert season1.poster_url.endswith("/s1.jpg")
+    assert details.seasons[1].requested and not details.seasons[1].available
+    assert details.seasons[2].requested and not details.seasons[2].available
+
+
+@pytest.mark.asyncio
+async def test_media_summary_includes_external_ids_and_networks():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/tv/94605"
+        return httpx.Response(200, json=TV_DETAILS_PAYLOAD)
+
+    client = make_client(handler)
+    try:
+        summary = await client.get_media_summary("tv", 94605)
+    finally:
+        await client.aclose()
+
+    assert summary.title == "Invincible"
+    assert summary.runtime == 45
+    assert summary.status == "Returning Series"
+    assert summary.networks == ["Prime Video"]
+    assert summary.tvdb_id == 12345
+    assert summary.imdb_id == "tt6741278"
+    assert summary.number_of_seasons == 3
+    assert summary.number_of_episodes == 24
+
+
 # -- create_request body ---------------------------------------------------
 
 

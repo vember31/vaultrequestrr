@@ -99,6 +99,15 @@ and quality-of-life features listed below.
      behind an authenticating proxy/SSO or on a trusted network.
    - The inbound Seerr webhook still checks `WEBHOOK_SECRET`.
 
+9. **Discord request UX.**
+   - Search results include poster/metadata preview embeds alongside the select.
+   - The TV picker shows season episode counts/air dates/status; with
+     `ALLOW_ALL_SEASONS=false` it is single-select (one season per request).
+   - Already-requested titles explain that Request is disabled and **Notify me**
+     subscribes to the existing request.
+   - Confirmation/announcement cards show overview, network, show status,
+     genres, Seerr/TVDB/TMDB links and a `Seerr request #…` footer.
+
 ## Repository map
 
 - `vaultrequestrr/bot.py` — Discord bootstrap, runtime settings restore,
@@ -231,7 +240,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `283 passed, 1 skipped`.
+- Local baseline: `291 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 
