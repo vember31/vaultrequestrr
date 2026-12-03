@@ -23,7 +23,7 @@ from discord.ext import commands
 
 from ..linking import LinkStatus
 from ..plex import PlexError
-from .requests import INTERACTION_TIMEOUT
+from .requests import INTERACTION_TIMEOUT, _seerr_url
 
 if TYPE_CHECKING:
     from ..bot import VaultRequestrr
@@ -215,7 +215,7 @@ class InviteLinkModal(discord.ui.Modal, title="Link your Plex account"):
                 ephemeral=True,
             )
         elif result.status is LinkStatus.NOT_FOUND:
-            seerr_url = self._cog.bot.seerr_url
+            seerr_url = _seerr_url(self._cog.bot)
             await interaction.response.send_message(
                 "❌ No matching Seerr account was found for that Plex username/email.\n"
                 f"Please log into Seerr once at {seerr_url} (so you get imported from Plex), "

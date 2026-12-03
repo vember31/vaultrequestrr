@@ -18,6 +18,7 @@ from vaultrequestrr.cogs.requests import (
 )
 from vaultrequestrr.seerr import (
     REQUEST_DECLINED,
+    REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PROCESSING,
     MediaSummary,
@@ -449,6 +450,14 @@ def test_my_requests_embed_renders_statuses():
         _tracked(request_id=2, title="Working", media_status=STATUS_PROCESSING),
         _tracked(request_id=3, title="Nope", request_status=REQUEST_DECLINED),
         _tracked(request_id=4, title="Show", media_type="tv", seasons="all"),
+        _tracked(
+            request_id=5,
+            title="PendingShow",
+            media_type="tv",
+            seasons="all",
+            request_status=REQUEST_PENDING,
+            media_status=STATUS_PROCESSING,
+        ),
     ]
     desc = _my_requests_embed(rows).description
     assert "✅ Now available" in desc and "Avail" in desc
@@ -458,3 +467,6 @@ def test_my_requests_embed_renders_statuses():
     assert "[All seasons](https://www.themoviedb.org/tv/1)" in desc
     assert "⏳ Pending" in desc  # the pending TV show
     assert "[Avail](https://www.themoviedb.org/movie/1)" in desc
+    pending_line = next(line for line in desc.splitlines() if "PendingShow" in line)
+    assert "⏳ Pending" in pending_line
+    assert "Downloading" not in pending_line

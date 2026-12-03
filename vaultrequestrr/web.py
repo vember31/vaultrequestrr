@@ -730,6 +730,11 @@ class WebDashboard:
     async def settings_page(self, request: web.Request) -> web.Response:
         rt = self.bot.runtime
         seerr_url = await self.bot.store.get_setting("seerr_url") or self.bot.config.seerr_url
+        stored_public_url = await self.bot.store.get_setting("seerr_public_url")
+        if stored_public_url is None:
+            public_url = self.bot.config.seerr_public_url or ""
+        else:
+            public_url = stored_public_url
         key_set = bool(
             await self.bot.store.get_setting("seerr_api_key") or self.bot.config.seerr_api_key
         )
@@ -761,8 +766,11 @@ class WebDashboard:
         <div class="card">
           <h2>Seerr connection</h2>
           <form method="post" action="/settings/connection">
-            <label class="field">Seerr URL
+            <label class="field">Seerr URL (internal / API)
               <input type="text" name="seerr_url" value="{html.escape(seerr_url)}" placeholder="http://host:5055" required>
+            </label>
+            <label class="field">Public Seerr URL (optional)
+              <input type="text" name="seerr_public_url" value="{html.escape(public_url)}" placeholder="{html.escape(seerr_url)}">
             </label>
             <label class="field">API key
               <input type="password" name="seerr_api_key" placeholder="{html.escape(key_placeholder)}" autocomplete="off">
@@ -770,7 +778,9 @@ class WebDashboard:
             <button type="submit">Test &amp; save</button>
           </form>
           {version_note}
-          <p class="muted small">The connection is validated before saving, then applied
+          <p class="muted small">API calls use the internal URL. The public URL is used
+            only for links in Discord cards and link prompts; leave it blank to use the
+            internal URL. The connection is validated before saving, then applied
             immediately. Stored in the database and kept across restarts (environment
             variables are only the first-run default).</p>
         </div>"""
@@ -1510,9 +1520,15 @@ class WebDashboard:
     async def connection_action(self, request: web.Request) -> web.Response:
         data = await request.post()
         url = str(data.get("seerr_url", "")).strip().rstrip("/")
+        public_url = str(data.get("seerr_public_url", "")).strip().rstrip("/")
         new_key = str(data.get("seerr_api_key", "")).strip()
         if not url:
             raise web.HTTPFound("/settings?msg=" + _q("Seerr URL is required."))
+        if public_url and not public_url.startswith(("http://", "https://")):
+            raise web.HTTPFound(
+                "/settings?msg="
+                + _q("Public Seerr URL must start with http:// or https://.")
+            )
 
         # Blank key field => keep the current effective key.
         effective_key = (
@@ -1531,9 +1547,11 @@ class WebDashboard:
             await probe.aclose()
 
         await self.bot.store.set_setting("seerr_url", url)
+        await self.bot.store.set_setting("seerr_public_url", public_url)
         if new_key:
             await self.bot.store.set_setting("seerr_api_key", new_key)
         await self.bot.apply_seerr_connection(url, effective_key)
+        self.bot.apply_seerr_public_url(public_url or None)
         raise web.HTTPFound("/settings?msg=" + _q("Seerr connection saved."))
 
     async def webhook_action(self, request: web.Request) -> web.Response:

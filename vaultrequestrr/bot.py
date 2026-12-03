@@ -27,6 +27,7 @@ class VaultRequestrr(commands.Bot):
         self.config = config
         self.runtime = RuntimeSettings.from_config(config)
         self._seerr_url = config.seerr_url
+        self._seerr_public_url = config.seerr_public_url
         self.seerr = SeerrClient(config.seerr_url, config.seerr_api_key)
         self.store = LinkStore(
             config.database_path, database_url=config.database_url
@@ -39,8 +40,17 @@ class VaultRequestrr(commands.Bot):
 
     @property
     def seerr_url(self) -> str:
-        """The Seerr base URL the live client is currently using."""
+        """The Seerr base URL the live client is currently using (API calls)."""
         return self._seerr_url
+
+    @property
+    def seerr_public_url(self) -> str:
+        """Seerr URL for user-facing links; falls back to the internal URL."""
+        return self._seerr_public_url or self._seerr_url
+
+    def apply_seerr_public_url(self, url: str | None) -> None:
+        """Set the public Seerr URL used in embeds; blank falls back internally."""
+        self._seerr_public_url = url.rstrip("/") if url else None
 
     async def effective_webhook_secret(self) -> str:
         """The active webhook secret: dashboard-set wins, env is the first-run default.
@@ -314,6 +324,9 @@ class VaultRequestrr(commands.Bot):
             await self.apply_seerr_connection(
                 url or self.config.seerr_url, key or self.config.seerr_api_key
             )
+        public_url = await self.store.get_setting("seerr_public_url")
+        if public_url is not None:
+            self.apply_seerr_public_url(public_url)
 
         try:
             await self.seerr.test_connection()

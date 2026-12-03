@@ -83,6 +83,8 @@ def _status_field(message):
     ("request_status", "media_status", "expected"),
     [
         (REQUEST_PENDING, None, "⏳ Pending"),
+        (REQUEST_PENDING, STATUS_PROCESSING, "⏳ Pending"),
+        (REQUEST_PENDING, STATUS_PARTIALLY_AVAILABLE, "⏳ Pending"),
         (REQUEST_APPROVED, None, "⏳ Pending"),
         (REQUEST_APPROVED, STATUS_PENDING, "⏳ Pending"),
         (REQUEST_APPROVED, STATUS_PROCESSING, "📥 Downloading"),

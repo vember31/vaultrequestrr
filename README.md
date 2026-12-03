@@ -164,9 +164,14 @@ the dashboard.
 ```bash
 cp .env.example .env
 # edit .env: DISCORD_TOKEN, SEERR_URL, SEERR_API_KEY
+# optional: SEERR_PUBLIC_URL=https://requests.example.com for user-facing links
 # set DISCORD_GUILD_ID for instant slash-command registration
 docker compose up -d --build
 ```
+
+`SEERR_URL` is the internal endpoint used for API calls. If users reach Seerr
+through a different public hostname/reverse proxy, set `SEERR_PUBLIC_URL` so
+Discord embeds use that URL without changing the API connection.
 
 Or run the published image directly with PostgreSQL (no volume):
 

@@ -111,6 +111,7 @@ class FakeBot:
             web_auth_disabled=False,
             web_port=5056,
             seerr_url="http://seerr:5055",
+            seerr_public_url=None,
             seerr_api_key="envkey",
             webhook_secret="hook-secret",
             admin_discord_ids=(),
@@ -156,6 +157,7 @@ class FakeBot:
             bot_status_url="",
         )
         self.applied = None
+        self.public_applied = None
         self.plex = None
         self.plex_applied = None
 
@@ -163,8 +165,15 @@ class FakeBot:
     def seerr_url(self):
         return self.config.seerr_url
 
+    @property
+    def seerr_public_url(self):
+        return self.public_applied or self.config.seerr_public_url or self.seerr_url
+
     async def apply_seerr_connection(self, url, key):
         self.applied = (url, key)
+
+    def apply_seerr_public_url(self, url):
+        self.public_applied = url
 
     async def effective_webhook_secret(self):
         stored = await self.store.get_setting("webhook_secret")
@@ -559,6 +568,7 @@ async def test_settings_page_renders(client):
     assert "Seerr connection" in body and "Bot behaviour" in body
     assert "Radarr / Sonarr connections" in body  # editable arr manager
     assert "http://seerr:5055" in body  # current URL pre-filled
+    assert "Public Seerr URL" in body  # optional user-facing link base
     # Grouped into tabbed sections rather than one flat stack of cards.
     assert 'class="subnav"' in body
     assert 'data-tab="approvals"' in body and 'data-panel="services"' in body
@@ -642,13 +652,22 @@ async def test_connection_action_validates_and_persists(client, monkeypatch):
 
     resp = await cli.post(
         "/settings/connection",
-        data={"seerr_url": "http://new:5055/", "seerr_api_key": "newkey"},
+        data={
+            "seerr_url": "http://new:5055/",
+            "seerr_public_url": "https://requests.example.com/",
+            "seerr_api_key": "newkey",
+        },
         allow_redirects=False,
     )
     assert resp.status == 302
     assert await store.get_setting("seerr_url") == "http://new:5055"  # trailing slash trimmed
+    assert (
+        await store.get_setting("seerr_public_url")
+        == "https://requests.example.com"
+    )
     assert await store.get_setting("seerr_api_key") == "newkey"
     assert dash.bot.applied == ("http://new:5055", "newkey")
+    assert dash.bot.public_applied == "https://requests.example.com"
 
 
 @pytest.mark.asyncio

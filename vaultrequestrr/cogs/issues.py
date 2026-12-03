@@ -36,6 +36,7 @@ from .requests import (
     MAX_SELECT_OPTIONS,
     _PageButton,
     _media_embed,
+    _seerr_url,
     _status_emoji_text,
     _truncate,
 )
@@ -286,7 +287,7 @@ class IssueLinkModal(discord.ui.Modal, title="Link your Plex account"):
                 view=view,
             )
         elif result.status is LinkStatus.NOT_FOUND:
-            seerr_url = self._cog.bot.config.seerr_url
+            seerr_url = _seerr_url(self._cog.bot)
             await interaction.followup.send(
                 "❌ No matching Seerr account was found for that Plex username/email.\n"
                 f"Please log into Seerr once at {seerr_url} (so you get imported from Plex), "

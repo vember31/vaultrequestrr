@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 from vaultrequestrr.cogs.requests import (
     _season_emoji_text,
+    _seerr_url,
     _status_emoji_text,
 )
 from vaultrequestrr.seerr import (
@@ -23,6 +26,17 @@ def test_season_emoji_text():
     assert _season_emoji_text(SeasonInfo(1, available=True))[1] == "Available on Plex"
     assert _season_emoji_text(SeasonInfo(2, requested=True))[1] == "Already requested"
     assert _season_emoji_text(SeasonInfo(3)) == (None, None)
+
+
+def test_seerr_links_prefer_public_url():
+    bot = SimpleNamespace(
+        seerr_public_url="https://requests.example.com/",
+        seerr_url="http://seerr:5055",
+    )
+    assert _seerr_url(bot) == "https://requests.example.com"
+
+    bot.seerr_public_url = None
+    assert _seerr_url(bot) == "http://seerr:5055"
 
 
 def test_quota_line_unlimited():

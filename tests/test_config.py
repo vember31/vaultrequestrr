@@ -54,6 +54,16 @@ def test_anime_routing_parses_env(monkeypatch):
     assert cfg.anime_radarr_server_id == 3
 
 
+def test_seerr_public_url_is_optional_and_normalized(monkeypatch):
+    _set_required(monkeypatch)
+    monkeypatch.delenv("SEERR_PUBLIC_URL", raising=False)
+
+    assert Config.from_env().seerr_public_url is None
+
+    monkeypatch.setenv("SEERR_PUBLIC_URL", " https://requests.example.com/ ")
+    assert Config.from_env().seerr_public_url == "https://requests.example.com"
+
+
 def test_database_url_and_web_auth_env(monkeypatch):
     _set_required(monkeypatch)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db:5432/vaultrequestrr")

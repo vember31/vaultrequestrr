@@ -1259,7 +1259,7 @@ class PlexLinkModal(discord.ui.Modal, title="Link your Plex account"):
             return
 
         if result.status is LinkStatus.NOT_FOUND:
-            seerr_url = self._cog.bot.config.seerr_url
+            seerr_url = _seerr_url(self._cog.bot)
             await interaction.response.send_message(
                 "❌ No matching Seerr account was found for that Plex username/email.\n"
                 f"Please log into Seerr once at {seerr_url} (so you get imported from Plex), "
@@ -1778,13 +1778,20 @@ def _media_kind(media_type: str) -> str:
 
 
 def _seerr_url(bot) -> str | None:  # type: ignore[no-untyped-def]
-    """The public Seerr base URL, when the bot exposes one."""
+    """Seerr URL for user-facing links, preferring the public URL."""
+    url = getattr(bot, "seerr_public_url", None)
+    if isinstance(url, str) and url.strip():
+        return url.rstrip("/")
     url = getattr(bot, "seerr_url", None)
     if isinstance(url, str) and url.strip():
         return url.rstrip("/")
     config = getattr(bot, "config", None)
-    url = getattr(config, "seerr_url", None) if config is not None else None
-    return url.rstrip("/") if isinstance(url, str) and url.strip() else None
+    if config is not None:
+        for attr in ("seerr_public_url", "seerr_url"):
+            url = getattr(config, attr, None)
+            if isinstance(url, str) and url.strip():
+                return url.rstrip("/")
+    return None
 
 
 def _status_color(status: int | None) -> discord.Color:

@@ -220,7 +220,9 @@ Some settings are env-first, others dashboard-first. Preserve this when editing.
   stable ids: `env-radarr`, `env-radarr-4k`, `env-sonarr`, `env-sonarr-4k`.
   Dashboard-added instances are preserved.
 - Dashboard-first (env is first-run default):
-  - `SEERR_URL`, `SEERR_API_KEY`, `WEBHOOK_SECRET`
+  - `SEERR_URL`, `SEERR_PUBLIC_URL`, `SEERR_API_KEY`, `WEBHOOK_SECRET`
+  - `SEERR_URL` is the internal/API endpoint; `SEERR_PUBLIC_URL` is only for
+    user-facing links and falls back to `SEERR_URL` when blank.
   - `ADMIN_DISCORD_IDS`, `APPROVALS_CHANNEL_ID`
   - `ANIME_*` routing values
   - `TRACK_EXTERNAL_REQUESTS`
@@ -315,6 +317,8 @@ Useful test areas:
 - Public request flow exposes search results and season choices in the channel;
   this is intentional but may be undesirable on shared servers.
 - `WEB_AUTH_DISABLED` is dangerous without an external auth layer.
+- Use `bot.seerr_public_url` / `_seerr_url(bot)` for anything user-facing;
+  `bot.seerr_url` is the internal API endpoint and may not be reachable by users.
 - Keep `AGENTS.md` and `.env.example` in sync when adding config.
 - Never commit `.env` or credentials.
 

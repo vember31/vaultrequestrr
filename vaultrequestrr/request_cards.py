@@ -15,6 +15,7 @@ import discord
 
 from .seerr import (
     REQUEST_DECLINED,
+    REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PARTIALLY_AVAILABLE,
     STATUS_PROCESSING,
@@ -41,6 +42,11 @@ def request_status_display(
         return "🚫 Not available", discord.Color.red()
     if available or media_status == STATUS_AVAILABLE:
         return "✅ Now available", discord.Color.green()
+    # A request awaiting approval hasn't started downloading, even when the
+    # show-level media status says PROCESSING/PARTIALLY_AVAILABLE because of a
+    # different season or an older request.
+    if request_status == REQUEST_PENDING:
+        return "⏳ Pending", discord.Color.gold()
     if (
         download_percent is not None
         or media_status in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)

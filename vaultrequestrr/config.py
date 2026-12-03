@@ -32,6 +32,9 @@ class Config:
     discord_token: str
     discord_guild_id: int | None
     seerr_url: str
+    # Public Seerr URL used for user-facing links (Discord embeds, link prompts).
+    # API calls still use seerr_url. Blank means "same as seerr_url".
+    seerr_public_url: str | None
     seerr_api_key: str
     require_linking: bool
     default_seerr_user_id: int | None
@@ -112,6 +115,9 @@ class Config:
     def from_env(cls) -> "Config":
         discord_token = os.getenv("DISCORD_TOKEN", "").strip()
         seerr_url = os.getenv("SEERR_URL", "").strip().rstrip("/")
+        seerr_public_url = (
+            os.getenv("SEERR_PUBLIC_URL", "").strip().rstrip("/") or None
+        )
         seerr_api_key = os.getenv("SEERR_API_KEY", "").strip()
 
         missing = [
@@ -149,6 +155,7 @@ class Config:
             discord_token=discord_token,
             discord_guild_id=_optional_int(os.getenv("DISCORD_GUILD_ID")),
             seerr_url=seerr_url,
+            seerr_public_url=seerr_public_url,
             seerr_api_key=seerr_api_key,
             require_linking=_bool(os.getenv("REQUIRE_LINKING"), default=True),
             default_seerr_user_id=_optional_int(os.getenv("DEFAULT_SEERR_USER_ID")),
