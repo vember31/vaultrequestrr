@@ -34,6 +34,7 @@ from ..request_cards import (
     request_status_display,
 )
 from ..seerr import (
+    REQUEST_APPROVED,
     REQUEST_DECLINED,
     REQUEST_PENDING,
     STATUS_AVAILABLE,
@@ -277,6 +278,22 @@ class RequestCog(commands.Cog):
             embeds=view.preview_embeds(),
             view=view,
             ephemeral=ephemeral,
+        )
+
+    async def _has_active_request(self, media_type: str, tmdb_id: int) -> bool:
+        """Whether Seerr has a real pending/approved request for this title.
+
+        Media status alone is not enough: Seerr marks a title PROCESSING when
+        Radarr/Sonarr has it monitored with no file, even if no Seerr request
+        exists. A failed lookup must not block a legitimate request, so treat
+        it as no known request and let Seerr decide.
+        """
+        try:
+            refs = await self.bot.seerr.get_media_requests(media_type, tmdb_id)
+        except SeerrError:
+            return False
+        return any(
+            ref.status in (REQUEST_PENDING, REQUEST_APPROVED) for ref in refs
         )
 
     # -- request submission ------------------------------------------------
@@ -889,10 +906,15 @@ class ResultSelect(discord.ui.Select):
 
         if media_type == "movie":
             # The search payload only has a rating; load runtime/credits now so
-            # the confirmation card shows them before the user commits.
+            # the confirmation card shows them before the user commits. Also
+            # check for a real Seerr request: media status alone can say
+            # PROCESSING because Radarr has the movie monitored without a file.
             await interaction.response.defer()
             summary = (
                 await select_view.summary_for(result) if select_view else None
+            )
+            has_request = await self._cog._has_active_request(
+                "movie", result.tmdb_id
             )
             view = ConfirmView(
                 self._cog,
@@ -901,6 +923,7 @@ class ResultSelect(discord.ui.Select):
                 seasons=None,
                 anime=self._anime,
                 summary=summary,
+                has_active_request=has_request,
             )
             await interaction.edit_original_response(
                 content=None, embed=view.embed(), view=view
@@ -923,6 +946,9 @@ class ResultSelect(discord.ui.Select):
             summary = (
                 await select_view.summary_for(result) if select_view else None
             )
+            has_request = await self._cog._has_active_request(
+                "tv", result.tmdb_id
+            )
             view = ConfirmView(
                 self._cog,
                 "tv",
@@ -930,6 +956,7 @@ class ResultSelect(discord.ui.Select):
                 seasons="all",
                 anime=self._anime,
                 summary=summary,
+                has_active_request=has_request,
             )
             await interaction.edit_original_response(
                 content=None, embed=view.embed(), view=view
@@ -961,6 +988,9 @@ class SeasonSelectView(discord.ui.View):
         self.selected: list[int] | str = "all" if allow_all else []
         self._available = {s.season_number for s in details.seasons if s.available}
         self._requested = {s.season_number for s in details.seasons if s.requested}
+        self._processing = {
+            s.season_number for s in details.seasons if s.processing
+        }
         self._all = {s.season_number for s in details.seasons}
         self.add_item(SeasonSelect(details, allow_all=allow_all))
         self.update_request_state()
@@ -971,18 +1001,31 @@ class SeasonSelectView(discord.ui.View):
     def _note(self) -> tuple[str, str] | None:
         """Explain the current partial/complete request state in the embed."""
         selected = self._selected_numbers()
-        settled = self._available | self._requested
+        settled = self._available | self._requested | self._processing
         if not selected:
             if not self.allow_all and self._all and self._all <= settled:
-                if self._all <= self._available:
+                missing = self._all - self._available
+                if not missing:
                     return (
                         "All seasons available",
                         "Every season is already available on Plex.",
                     )
+                if missing <= self._requested:
+                    return (
+                        "All seasons requested",
+                        "Every season is already requested on Seerr. Pick a season "
+                        "below and press **Notify me** to be notified when it lands.",
+                    )
+                if missing <= self._processing:
+                    return (
+                        "All seasons processing",
+                        "Every remaining season is already monitored in Sonarr "
+                        "without a Seerr request. There's nothing left to request.",
+                    )
                 return (
-                    "All seasons requested",
-                    "Every season is already requested on Seerr. Pick a season "
-                    "below and press **Notify me** to be notified when it lands.",
+                    "All seasons handled",
+                    "Every season is already available, requested, or being "
+                    "processed. There's nothing left to request.",
                 )
             if not self.allow_all:
                 return (
@@ -994,6 +1037,7 @@ class SeasonSelectView(discord.ui.View):
         missing = selected - settled
         requested = selected & self._requested
         available = selected & self._available
+        processing = selected & self._processing
 
         if not missing:
             if requested and available:
@@ -1009,6 +1053,19 @@ class SeasonSelectView(discord.ui.View):
                     "Already requested",
                     f"The selected {noun} already requested on Seerr. "
                     "Press **Notify me** to get a DM when it becomes available.",
+                )
+            if processing and available:
+                return (
+                    "Already handled",
+                    "Some selected seasons are already available and some are "
+                    "already being processed. There's nothing left to request.",
+                )
+            if processing:
+                noun = "season is" if len(selected) == 1 else "seasons are"
+                return (
+                    "Already processing",
+                    f"The selected {noun} already monitored in Sonarr without "
+                    "a Seerr request. There's nothing to request.",
                 )
             return (
                 "Already available",
@@ -1032,18 +1089,22 @@ class SeasonSelectView(discord.ui.View):
         )
 
     def update_request_state(self) -> None:
-        """Disable Request when every selected season is already available or requested."""
+        """Disable Request when every selected season is already settled."""
         selected = self._selected_numbers()
-        settled = self._available | self._requested
+        settled = self._available | self._requested | self._processing
         missing = selected - settled
+        processing = selected & self._processing
 
         # With "All seasons" enabled, keep the helpful whole-show labels.
         if self.allow_all and self._all and self._all <= settled:
             self.request.disabled = True
-            if self._all <= self._available:
+            remaining = self._all - self._available
+            if not remaining:
                 self.request.label = "All seasons on Plex"
-            elif self._all <= self._requested:
+            elif remaining <= self._requested:
                 self.request.label = "All seasons requested"
+            elif remaining <= self._processing:
+                self.request.label = "All seasons processing"
             else:
                 self.request.label = "All seasons handled"
         else:
@@ -1055,6 +1116,8 @@ class SeasonSelectView(discord.ui.View):
                     self.request.label = "Available on Plex"
                 elif selected <= self._requested:
                     self.request.label = "Already requested"
+                elif selected <= processing:
+                    self.request.label = "Already processing"
                 else:
                     self.request.label = "Already handled"
             else:
@@ -1160,6 +1223,7 @@ class ConfirmView(discord.ui.View):
         *,
         anime: bool = False,
         summary: MediaSummary | None = None,
+        has_active_request: bool | None = None,
     ) -> None:
         super().__init__(timeout=INTERACTION_TIMEOUT)
         self._cog = cog
@@ -1168,15 +1232,25 @@ class ConfirmView(discord.ui.View):
         self._seasons = seasons
         self._anime = anime
         self._summary = summary
+        self._has_active_request = has_active_request
 
-        # Nothing to request if it's already fully available or pending — grey out
-        # the request button, but offer notifications for an existing request.
+        # Nothing to request if it's already fully available or has a real
+        # pending/approved request. Media status alone isn't enough — Seerr says
+        # PROCESSING for anything monitored in Radarr/Sonarr without a file.
         if result.available:
             self.request.disabled = True
             self.request.label = "Already available"
             self.notify.disabled = True
             self.notify.label = "Already available"
-        elif result.requested:
+        elif has_active_request:
+            self.request.disabled = True
+            self.request.label = "Already requested"
+            self.notify.disabled = False
+            self.notify.label = "Notify me"
+            self.notify.style = discord.ButtonStyle.primary
+        elif has_active_request is None and result.requested:
+            # Callers that didn't perform the request lookup keep the old
+            # status-based behavior.
             self.request.disabled = True
             self.request.label = "Already requested"
             self.notify.disabled = False
@@ -1191,7 +1265,24 @@ class ConfirmView(discord.ui.View):
                 "Already available",
                 "This title is already available on Plex.",
             )
-        elif self._result.requested:
+        elif self._has_active_request:
+            note = (
+                "Already requested",
+                "The Request button is disabled because this title is already "
+                "requested on Seerr. Press **Notify me** to get a DM when it "
+                "becomes available.",
+            )
+        elif self._has_active_request is False and self._result.status in (
+            STATUS_PENDING,
+            STATUS_PROCESSING,
+        ):
+            service = "Radarr" if self._media_type == "movie" else "Sonarr"
+            note = (
+                "Already processing",
+                f"{service} is already monitoring this title without a Seerr "
+                "request. Press **Request** to create one.",
+            )
+        elif self._has_active_request is None and self._result.requested:
             note = (
                 "Already requested",
                 "The Request button is disabled because this title is already "
@@ -1200,7 +1291,12 @@ class ConfirmView(discord.ui.View):
             )
         else:
             note = None
-        return _media_embed(self._result, note=note, summary=self._summary)
+        return _media_embed(
+            self._result,
+            note=note,
+            summary=self._summary,
+            has_active_request=self._has_active_request,
+        )
 
     @discord.ui.button(label="Request", style=discord.ButtonStyle.success)
     async def request(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
@@ -1357,6 +1453,7 @@ def _media_embed(
     *,
     note: tuple[str, str] | None = None,
     summary: MediaSummary | None = None,
+    has_active_request: bool | None = None,
 ) -> discord.Embed:
     overview = (summary.overview if summary is not None else None) or result.overview
     title = result.title + (f" ({result.year})" if result.year else "")
@@ -1386,8 +1483,21 @@ def _media_embed(
         embed.add_field(name=note[0], value=note[1], inline=False)
     if result.available:
         embed.set_footer(text="Already available on Plex")
-    elif result.requested:
+    elif has_active_request or (
+        has_active_request is None and result.requested
+    ):
         embed.set_footer(text="Already requested")
+    elif has_active_request is False and result.status in (
+        STATUS_PENDING,
+        STATUS_PROCESSING,
+    ):
+        embed.set_footer(
+            text=(
+                "Already processing in Radarr"
+                if result.media_type == "movie"
+                else "Already processing"
+            )
+        )
     return embed
 
 
@@ -1821,6 +1931,8 @@ def _season_emoji_text(season: SeasonInfo) -> tuple[str | None, str | None]:
         return "✅", "Available on Plex"
     if season.requested:
         return "🕒", "Already requested"
+    if season.processing:
+        return "⏳", "Processing"
     return None, None
 
 
