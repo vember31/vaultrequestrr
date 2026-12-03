@@ -207,8 +207,8 @@ def test_my_requests_embed_renders_statuses():
         _tracked(request_id=4, title="Show", media_type="tv", seasons="all"),
     ]
     desc = _my_requests_embed(rows).description
-    assert "✅ Available" in desc and "Avail" in desc
-    assert "⏳ Processing" in desc
-    assert "❌ Declined" in desc
+    assert "✅ Now available" in desc and "Avail" in desc
+    assert "📥 Downloading" in desc
+    assert "🚫 Not available" in desc
     assert "Show (all seasons)" in desc
-    assert "🕒 Requested" in desc  # the pending TV show
+    assert "⏳ Pending" in desc  # the pending TV show

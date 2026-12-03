@@ -46,9 +46,13 @@ class FakeSeerr:
 class FakeStore:
     def __init__(self):
         self.tracked = []
+        self.request_messages = []
 
     async def add_tracked_request(self, **kw):
         self.tracked.append(kw)
+
+    async def add_request_message(self, request_id, channel_id, message_id):
+        self.request_messages.append((request_id, channel_id, message_id))
 
 
 class FakeNotifications:
@@ -82,6 +86,13 @@ class FakeInteraction:
 
     async def edit_original_response(self, **kw):
         self.edits.append(kw)
+
+    async def original_response(self):
+        return SimpleNamespace(
+            id=555,
+            channel=SimpleNamespace(id=self.channel_id),
+            flags=SimpleNamespace(ephemeral=False),
+        )
 
     @property
     def followup(self):
@@ -166,6 +177,8 @@ async def test_submit_proceeds_when_quota_lookup_fails():
     # A quota hiccup must not block a legitimate request.
     assert seerr.created == [("movie", 603, 7, None)]
     assert store.tracked and store.tracked[0]["request_id"] == 77
+    # The public confirmation card is remembered so its Status can be updated.
+    assert store.request_messages == [(77, 999, 555)]
 
 
 @pytest.mark.asyncio

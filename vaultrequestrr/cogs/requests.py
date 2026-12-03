@@ -17,6 +17,11 @@ from discord.ext import commands
 
 from ..approvals import build_approval_embeds, build_approval_view
 from ..linking import LinkStatus
+from ..request_cards import (
+    remember_interaction_message,
+    remember_request_message,
+    request_status_display,
+)
 from ..seerr import (
     REQUEST_DECLINED,
     REQUEST_PENDING,
@@ -373,16 +378,18 @@ class RequestCog(commands.Cog):
             seasons,
             pending=pending,
             routed_anime=routed_anime,
+            request_id=int(request_id) if request_id is not None else None,
         )
 
         embeds = _success_embeds(result, seasons)
         body = embeds[-1]  # the details embed sits below the poster banner
         if routed_anime:
             body.add_field(name="Library", value="🎌 Anime", inline=False)
-        if pending:
-            body.add_field(
-                name="Status", value="⏳ Pending admin approval", inline=False
-            )
+        body.add_field(
+            name="Status",
+            value=request_status_display(REQUEST_PENDING, None)[0],
+            inline=False,
+        )
         if user_id is not None:
             try:
                 quota = await self.bot.seerr.get_quota(user_id)
@@ -393,6 +400,10 @@ class RequestCog(commands.Cog):
 
         # Replace the picker message in place with the confirmation.
         await interaction.edit_original_response(content=None, embeds=embeds, view=None)
+        if request_id is not None:
+            await remember_interaction_message(
+                self.bot, int(request_id), interaction
+            )
 
     async def handle_notify(
         self,
@@ -526,6 +537,7 @@ class RequestCog(commands.Cog):
         *,
         pending: bool,
         routed_anime: bool,
+        request_id: int | None,
     ) -> None:
         """Post an optional standalone request announcement card.
 
@@ -591,15 +603,18 @@ class RequestCog(commands.Cog):
             return
 
         try:
-            await channel.send(
+            sent = await channel.send(
                 embeds=_public_request_embeds(
                     interaction.user,
                     result,
                     seasons,
-                    pending=pending,
                     routed_anime=routed_anime,
                 )
             )
+            if request_id is not None:
+                await remember_request_message(
+                    self.bot, request_id, sent, channel_id=target_id
+                )
         except (discord.Forbidden, discord.HTTPException) as exc:
             logger.warning(
                 "Could not post the public request announcement in channel %s: %s",
@@ -985,14 +1000,12 @@ def _public_request_embeds(
     result: SearchResult,
     seasons: list[int] | str | None,
     *,
-    pending: bool,
     routed_anime: bool,
 ) -> list[discord.Embed]:
     """A public “someone requested this” card, independent of the ephemeral flow."""
     title = result.title + (f" ({result.year})" if result.year else "")
-    status = "⏳ Pending approval" if pending else "✅ Approved"
-    heading = "🆕 New request" if pending else "✅ New request approved"
-    color = discord.Color.gold() if pending else discord.Color.green()
+    status, color = request_status_display(REQUEST_PENDING, None)
+    heading = "🆕 New request"
 
     embeds: list[discord.Embed] = []
     if result.poster_url:
@@ -1072,13 +1085,12 @@ def _season_emoji_text(season: SeasonInfo) -> tuple[str | None, str | None]:
 
 
 def _tracked_status_line(tracked) -> str:  # type: ignore[no-untyped-def]
-    """Status emoji + label for one of a user's tracked requests."""
-    if tracked.notified_declined or tracked.request_status == REQUEST_DECLINED:
-        return "❌ Declined"
-    emoji, text = _status_emoji_text(tracked.media_status)
-    if emoji is None:
-        return "🕒 Requested"
-    return f"{emoji} {text}"
+    """Content lifecycle status for one of a user's tracked requests."""
+    return request_status_display(
+        tracked.request_status,
+        tracked.media_status,
+        available=tracked.notified_available,
+    )[0]
 
 
 def _my_requests_embed(rows) -> discord.Embed:  # type: ignore[no-untyped-def]

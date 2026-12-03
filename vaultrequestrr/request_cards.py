@@ -1,0 +1,215 @@
+"""Keep request confirmation and announcement cards in sync with Seerr.
+
+The initial /movie or /tv response and the optional public announcement are
+normal Discord messages. Unlike the approval card they don't carry persistent
+buttons, so we remember their channel/message ids and edit the Status field as
+the content moves through Pending -> Downloading -> Now available. Without that,
+a card would keep saying "Pending admin approval" forever.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+
+import discord
+
+from .seerr import (
+    REQUEST_DECLINED,
+    STATUS_AVAILABLE,
+    STATUS_PARTIALLY_AVAILABLE,
+    STATUS_PROCESSING,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def request_status_display(
+    request_status: int | None,
+    media_status: int | None,
+    *,
+    available: bool = False,
+    download_percent: int | None = None,
+    download_eta: datetime | None = None,
+) -> tuple[str, discord.Color]:
+    """Text and colour for the current content lifecycle state.
+
+    Approval is deliberately not a visible state: a request stays "Pending"
+    until the download starts, then "Downloading", then "Now available". The
+    only exception is a declined request, which can never progress.
+    """
+    if request_status == REQUEST_DECLINED:
+        return "🚫 Not available", discord.Color.red()
+    if available or media_status == STATUS_AVAILABLE:
+        return "✅ Now available", discord.Color.green()
+    if (
+        download_percent is not None
+        or media_status in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
+    ):
+        details = []
+        if download_percent is not None:
+            details.append(f"{download_percent}%")
+        if download_eta is not None:
+            # Discord renders <t:...> in each viewer's own timezone.
+            eta = download_eta
+            if eta.tzinfo is None:
+                eta = eta.replace(tzinfo=timezone.utc)
+            details.append(f"ETA <t:{int(eta.timestamp())}:t>")
+        suffix = f" — {' · '.join(details)}" if details else ""
+        return f"📥 Downloading{suffix}", discord.Color.blurple()
+    return "⏳ Pending", discord.Color.gold()
+
+
+async def remember_request_message(
+    bot,  # type: ignore[no-untyped-def]
+    request_id: int,
+    message,  # type: ignore[no-untyped-def]
+    *,
+    channel_id: int | None = None,
+) -> None:
+    """Persist a card copy so later status changes can edit it (best effort)."""
+    channel = getattr(message, "channel", None)
+    resolved_channel = getattr(channel, "id", None) or channel_id
+    message_id = getattr(message, "id", None)
+    if not isinstance(resolved_channel, int) or not isinstance(message_id, int):
+        return
+    try:
+        await bot.store.add_request_message(request_id, resolved_channel, message_id)
+    except Exception:  # noqa: BLE001 - tracking must never fail a request
+        logger.debug(
+            "Could not remember request card %s for request %s",
+            message_id,
+            request_id,
+            exc_info=True,
+        )
+
+
+async def remember_interaction_message(
+    bot,  # type: ignore[no-untyped-def]
+    request_id: int,
+    interaction,  # type: ignore[no-untyped-def]
+) -> None:
+    """Remember the message carrying the slash-command confirmation.
+
+    Ephemeral responses can't be fetched later, so they are deliberately
+    skipped.
+    """
+    getter = getattr(interaction, "original_response", None)
+    if getter is None:
+        return
+    try:
+        message = await getter()
+    except Exception:  # noqa: BLE001 - best effort only
+        logger.debug(
+            "Could not fetch the original response for request %s",
+            request_id,
+            exc_info=True,
+        )
+        return
+    if getattr(getattr(message, "flags", None), "ephemeral", False):
+        return
+    await remember_request_message(
+        bot,
+        request_id,
+        message,
+        channel_id=getattr(interaction, "channel_id", None),
+    )
+
+
+async def sync_request_status(
+    bot,  # type: ignore[no-untyped-def]
+    request_id: int,
+    *,
+    request_status: int | None,
+    media_status: int | None,
+    available: bool = False,
+    download_percent: int | None = None,
+    download_eta: datetime | None = None,
+    skip_message_id: int | None = None,
+) -> None:
+    """Update the Status field on every remembered card for this request."""
+    try:
+        records = await bot.store.list_request_messages(request_id)
+    except Exception:  # noqa: BLE001 - syncing must never fail a decision
+        logger.debug(
+            "Could not load request cards for %s", request_id, exc_info=True
+        )
+        return
+    if not records:
+        return
+
+    value, color = request_status_display(
+        request_status,
+        media_status,
+        available=available,
+        download_percent=download_percent,
+        download_eta=download_eta,
+    )
+    for record in records:
+        if skip_message_id is not None and record.message_id == skip_message_id:
+            continue
+        try:
+            channel = bot.get_channel(record.channel_id)
+            if channel is None:
+                fetch_channel = getattr(bot, "fetch_channel", None)
+                if fetch_channel is None:
+                    continue
+                channel = await fetch_channel(record.channel_id)
+            message = await channel.fetch_message(record.message_id)
+        except discord.NotFound:
+            # The card was deleted; stop trying to edit it on every poll.
+            try:
+                await bot.store.remove_request_message(
+                    request_id, record.message_id
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            continue
+        except (discord.HTTPException, AttributeError) as exc:
+            logger.debug(
+                "Could not fetch request %s card %s: %s",
+                request_id,
+                record.message_id,
+                exc,
+            )
+            continue
+
+        try:
+            embeds = list(getattr(message, "embeds", []) or [])
+            if not embeds:
+                continue
+            if _apply_status(embeds, value, color):
+                await message.edit(embeds=embeds)
+        except discord.HTTPException as exc:
+            logger.debug(
+                "Could not update request %s card %s: %s",
+                request_id,
+                record.message_id,
+                exc,
+            )
+
+
+def _apply_status(
+    embeds: list[discord.Embed], value: str, color: discord.Color
+) -> bool:
+    """Set the card's Status field and colour; return whether anything changed."""
+    changed = False
+    found = False
+    for embed in embeds:
+        if getattr(embed, "color", None) != color:
+            embed.color = color
+            changed = True
+        for index, field in enumerate(embed.fields):
+            if field.name != "Status":
+                continue
+            found = True
+            if field.value != value:
+                embed.set_field_at(
+                    index, name=field.name, value=value, inline=field.inline
+                )
+                changed = True
+
+    if not found:
+        target = next((embed for embed in reversed(embeds) if embed.fields), embeds[-1])
+        target.add_field(name="Status", value=value, inline=False)
+        changed = True
+    return changed

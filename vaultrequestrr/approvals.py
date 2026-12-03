@@ -11,6 +11,7 @@ import re
 
 import discord
 
+from .request_cards import sync_request_status
 from .seerr import REQUEST_APPROVED, REQUEST_DECLINED, SeerrError
 from .store import TrackedRequest
 
@@ -118,6 +119,15 @@ async def act_on(
     tracked = await bot.store.get_tracked(request_id)
     if tracked is not None:
         await _dm_requester_decision(bot, tracked, approved=approve)
+
+    # Update the original request confirmation/announcement card too; the
+    # approval card itself was already edited above.
+    await sync_request_status(
+        bot,
+        request_id,
+        request_status=REQUEST_APPROVED if approve else REQUEST_DECLINED,
+        media_status=tracked.media_status if tracked is not None else None,
+    )
 
 
 async def _dm_requester_decision(

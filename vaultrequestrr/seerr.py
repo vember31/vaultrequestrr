@@ -182,6 +182,10 @@ class RequestInfo:
     requested_by_id: int | None = None  # Seerr user id of the requester
     # Season numbers this request asked for (empty for movies).
     requested_seasons: list[int] = field(default_factory=list)
+    # Best-effort download progress from Seerr's media.downloadStatus. None when
+    # no active queue item is visible or the size is unknown.
+    download_percent: int | None = None
+    download_eta: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -729,6 +733,9 @@ class SeerrClient:
     async def get_request(self, request_id: int) -> RequestInfo:
         data = await self._get(f"request/{request_id}")
         media = data.get("media") or {}
+        download_percent, download_eta = _download_progress(
+            media, bool(data.get("is4k"))
+        )
         season_status = {
             s.get("seasonNumber"): s.get("status")
             for s in (media.get("seasons") or [])
@@ -747,6 +754,8 @@ class SeerrClient:
                 for s in (data.get("seasons") or [])
                 if s.get("seasonNumber") is not None
             ],
+            download_percent=download_percent,
+            download_eta=download_eta,
         )
 
     async def approve_request(self, request_id: int) -> None:
@@ -975,6 +984,62 @@ def _parse_dt(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _eta_from_time_left(value: str | None) -> datetime | None:
+    """Fallback ETA when Seerr supplies timeLeft but no timestamp."""
+    match = re.fullmatch(r"(?:(\d+)\.)?(\d{1,3}):(\d{2}):(\d{2})", (value or "").strip())
+    if not match:
+        return None
+    days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
+    return datetime.now(timezone.utc) + timedelta(
+        days=days, hours=hours, minutes=minutes, seconds=seconds
+    )
+
+
+def _download_progress(
+    media: dict[str, Any], is_4k: bool
+) -> tuple[int | None, datetime | None]:
+    """Aggregate Seerr's per-queue-item downloadStatus into percent + latest ETA.
+
+    A season pack shows up once per episode with the same downloadId, so items
+    are de-duplicated before summing. If any size is still unknown the percent
+    is omitted rather than guessing.
+    """
+    raw = media.get("downloadStatus4k" if is_4k else "downloadStatus") or []
+    if not isinstance(raw, list):
+        return None, None
+
+    items: dict[object, dict[str, Any]] = {}
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        key = item.get("downloadId") or item.get("id") or index
+        items[key] = item
+
+    sizes: list[tuple[int, int]] = []
+    etas: list[datetime] = []
+    for item in items.values():
+        try:
+            sizes.append((int(item.get("size") or 0), int(item.get("sizeLeft") or 0)))
+        except (TypeError, ValueError):
+            sizes = []
+            break
+        eta = _parse_dt(item.get("estimatedCompletionTime"))
+        if eta is None:
+            eta = _eta_from_time_left(item.get("timeLeft"))
+        if eta is not None:
+            if eta.tzinfo is None:
+                eta = eta.replace(tzinfo=timezone.utc)
+            etas.append(eta)
+
+    percent = None
+    if sizes and all(size > 0 for size, _left in sizes):
+        total = sum(size for size, _left in sizes)
+        left = sum(left for _size, left in sizes)
+        percent = max(0, min(100, round((total - left) / total * 100)))
+
+    return percent, (max(etas) if etas else None)
 
 
 def _to_quota(raw: dict[str, Any]) -> QuotaStatus:

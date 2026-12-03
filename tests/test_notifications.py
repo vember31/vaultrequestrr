@@ -1,5 +1,7 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import discord
 import pytest
 
 from vaultrequestrr.notifications import NotificationService
@@ -12,6 +14,7 @@ from vaultrequestrr.seerr import (
     REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PARTIALLY_AVAILABLE,
+    STATUS_PENDING,
     STATUS_PROCESSING,
     IssueInfo,
     MediaRequestRef,
@@ -97,6 +100,25 @@ class FakeArr:
         return {"queue": self.queue, "has_file": self.has_file}
 
 
+class FakeCardChannel:
+    def __init__(self, channel_id):
+        self.id = channel_id
+        self.messages = {}
+
+    async def fetch_message(self, message_id):
+        return self.messages[message_id]
+
+
+class FakeCardMessage:
+    def __init__(self, embeds):
+        self.embeds = embeds
+        self.edits = []
+
+    async def edit(self, *, embeds=None):
+        self.edits.append(embeds)
+        self.embeds = embeds
+
+
 class FakeBot:
     def __init__(
         self,
@@ -120,6 +142,13 @@ class FakeBot:
         self.arr = FakeArr()
         self.sent = []
         self.embeds = []
+        self.channels = {}
+
+    def get_channel(self, channel_id):
+        return self.channels.get(channel_id)
+
+    async def fetch_channel(self, channel_id):
+        return self.channels.get(channel_id)
 
     async def fetch_user(self, user_id):
         return FakeUser(user_id, self.sent, self.embeds)
@@ -157,6 +186,121 @@ async def test_notifies_on_available(store):
     assert banner.image.url == "https://image.tmdb.org/t/p/w500/603.jpg"
     quota_fields = [f for f in body.fields if "quota" in f.name.lower()]
     assert quota_fields and "3" in quota_fields[0].value
+
+
+@pytest.mark.asyncio
+async def test_poll_updates_original_card_when_request_is_approved(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PENDING,
+        media_type="movie",
+        tmdb_id=603,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending admin approval", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+
+    await NotificationService(bot)._poll()
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert status.value == "⏳ Pending"
+    assert message.edits
+
+
+@pytest.mark.asyncio
+async def test_poll_updates_original_card_with_download_percent_and_eta(store):
+    await _track(store)
+    eta = datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_percent=42,
+        download_eta=eta,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+
+    await NotificationService(bot)._poll()
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert status.value == (
+        f"📥 Downloading — 42% · ETA <t:{int(eta.timestamp())}:t>"
+    )
+
+    # The next poll refreshes the same field as the percentage advances.
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_percent=60,
+        download_eta=eta,
+    )
+    bot.seerr.info = info
+
+    await NotificationService(bot)._poll()
+
+    status = next(
+        field for field in message.embeds[-1].fields if field.name == "Status"
+    )
+    assert "60%" in status.value
+
+
+@pytest.mark.asyncio
+async def test_active_requests_keep_tight_poll_cadence_with_webhook(store):
+    await _track(store)
+    bot = FakeBot(store, FakeSeerr())
+    bot.webhook_secret = "secret"
+    bot.config.poll_interval_seconds = 600
+    svc = NotificationService(bot)
+
+    assert await svc._target_interval() == 120
+
+    await store.mark_tracked(10, notified_declined=True)
+
+    assert await svc._target_interval() == 600
+
+
+@pytest.mark.asyncio
+async def test_poll_updates_original_card_when_request_becomes_available(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_AVAILABLE,
+        media_type="movie",
+        tmdb_id=603,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+
+    await NotificationService(bot)._poll()
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert status.value == "✅ Now available"
 
 
 @pytest.mark.asyncio

@@ -83,6 +83,13 @@ CREATE TABLE IF NOT EXISTS issue_messages (
     PRIMARY KEY (issue_id, message_id)
 );
 
+CREATE TABLE IF NOT EXISTS request_messages (
+    request_id  INTEGER NOT NULL,
+    channel_id  INTEGER NOT NULL,
+    message_id  INTEGER NOT NULL,
+    PRIMARY KEY (request_id, message_id)
+);
+
 CREATE TABLE IF NOT EXISTS arr_instances (
     id          TEXT PRIMARY KEY,
     kind        TEXT NOT NULL,            -- 'radarr' | 'sonarr'
@@ -170,6 +177,14 @@ class TrackedIssue:
 class IssueMessage:
     """One broadcast copy of an issue card (admin DM or channel post)."""
     issue_id: int
+    channel_id: int
+    message_id: int
+
+
+@dataclass(frozen=True)
+class RequestMessage:
+    """One request confirmation/announcement card, kept in sync on status changes."""
+    request_id: int
     channel_id: int
     message_id: int
 
@@ -632,6 +647,42 @@ class LinkStore:
         )
         await self._backend.execute(
             "DELETE FROM request_subscribers WHERE request_id = ?", (request_id,)
+        )
+        await self._backend.execute(
+            "DELETE FROM request_messages WHERE request_id = ?", (request_id,)
+        )
+        await self._backend.commit()
+
+    # -- request card copies (for syncing approval/availability status) -----
+
+    async def add_request_message(
+        self, request_id: int, channel_id: int, message_id: int
+    ) -> None:
+        await self._backend.execute(
+            """
+            INSERT INTO request_messages (request_id, channel_id, message_id)
+            VALUES (?, ?, ?)
+            ON CONFLICT(request_id, message_id) DO NOTHING
+            """,
+            (request_id, channel_id, message_id),
+        )
+        await self._backend.commit()
+
+    async def list_request_messages(self, request_id: int) -> list[RequestMessage]:
+        rows = await self._backend.fetchall(
+            "SELECT * FROM request_messages WHERE request_id = ?", (request_id,)
+        )
+        return [
+            RequestMessage(
+                row["request_id"], row["channel_id"], row["message_id"]
+            )
+            for row in rows
+        ]
+
+    async def remove_request_message(self, request_id: int, message_id: int) -> None:
+        await self._backend.execute(
+            "DELETE FROM request_messages WHERE request_id = ? AND message_id = ?",
+            (request_id, message_id),
         )
         await self._backend.commit()
 

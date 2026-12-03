@@ -42,6 +42,19 @@ and quality-of-life features listed below.
      `REQUESTS_CHANNEL_ID` to mirror announcements into a dedicated channel.
    - Set `PUBLIC_REQUEST_FLOW=false` to restore the upstream private search
      flow while keeping announcement cards if desired.
+   - Public confirmation/announcement cards are remembered in
+     `request_messages`; their Status field shows `Pending`, `Downloading`
+     (with Seerr's percent/ETA, rendered as a Discord local-time timestamp) or
+     `Now available`. Declines show `Not available`; approval is not a visible
+     status. Ephemeral responses are not stored (they cannot be fetched again).
+   - Seerr exposes download progress as `media.downloadStatus` /
+     `downloadStatus4k` on `GET /request/{id}`. Items are de-duplicated by
+     `downloadId` (season packs appear once per episode); if any size is
+     unknown the percentage is omitted rather than guessed.
+   - While any tracked request is still in flight, the poller keeps the 120s
+     active cadence even when a Seerr webhook is configured (webhooks don't
+     carry download progress). With no active requests it relaxes to
+     `POLL_INTERVAL_SECONDS`.
 
 3. **Multiple Discord IDs per Seerr user are supported.**
    - `account_links` can contain several rows with the same `seerr_user_id`.
@@ -96,6 +109,8 @@ and quality-of-life features listed below.
 - `vaultrequestrr/cogs/issues.py` — `/issue` and issue reporting.
 - `vaultrequestrr/notifications.py` — poller, external request adoption,
   availability/decline DMs, subscriptions, fan-out.
+- `vaultrequestrr/request_cards.py` — remembers public request confirmation/
+  announcement messages and syncs Pending/Downloading/Now available status.
 - `vaultrequestrr/store.py` — SQLite/PostgreSQL abstraction and all persistence.
 - `vaultrequestrr/seerr.py` — Seerr API client (requests, media refs, users,
   notification settings, issues, quotas).
@@ -148,6 +163,8 @@ Tables:
 - `tracked_requests` — one row per Seerr request (primary Discord id + metadata).
 - `tracked_request_recipients` — owner recipients for fan-out.
 - `request_subscribers` — explicit **Notify me** subscribers.
+- `request_messages` — public request confirmation/announcement card copies
+  whose Status field is kept in sync.
 - `app_settings` — dashboard-persisted overrides.
 - `tracked_issues`, `issue_messages` — issue reporting/re-grab.
 - `invites` — Plex invite audit/quota.
@@ -214,7 +231,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `264 passed, 1 skipped`.
+- Local baseline: `283 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 

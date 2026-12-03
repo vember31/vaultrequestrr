@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import discord
 import pytest
 
 from vaultrequestrr.approvals import act_on, build_approval_view
@@ -31,9 +32,23 @@ class FakeUser:
 class FakeChannel:
     def __init__(self, sink):
         self._sink = sink
+        self.messages = {}
 
     async def send(self, *, embeds=None, view=None):
         self._sink.append(("channel", [e.title for e in (embeds or [])], view))
+
+    async def fetch_message(self, message_id):
+        return self.messages[message_id]
+
+
+class FakeMessage:
+    def __init__(self, embeds):
+        self.embeds = embeds
+        self.edits = []
+
+    async def edit(self, *, embeds=None):
+        self.edits.append(embeds)
+        self.embeds = embeds
 
 
 class FakeSeerr:
@@ -62,6 +77,7 @@ class FakeBot:
         self._channel_id = channel_id
         self.sent = []
         self.channel_sink = []
+        self.channel = FakeChannel(self.channel_sink)
 
     async def admin_ids(self):
         return set(self._admins)
@@ -73,7 +89,7 @@ class FakeBot:
         return self._channel_id
 
     def get_channel(self, cid):
-        return FakeChannel(self.channel_sink)
+        return self.channel
 
     async def fetch_user(self, user_id):
         return FakeUser(user_id, self.sent)
@@ -109,6 +125,13 @@ async def test_act_on_approve_calls_seerr_and_dms_requester(store):
     bot = FakeBot(store, seerr, admins=(1,))
     inter = FakeInteraction(bot, user_id=1)
 
+    banner = discord.Embed(title="🆕 New request", color=discord.Color.gold())
+    body = discord.Embed(title="Breaking Bad", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending", inline=False)
+    card = FakeMessage([banner, body])
+    bot.channel.messages[55] = card
+    await store.add_request_message(11, 555, 55)
+
     await act_on(bot, inter, 11, approve=True)
 
     assert seerr.approved == [11]
@@ -117,6 +140,9 @@ async def test_act_on_approve_calls_seerr_and_dms_requester(store):
     assert tracked.request_status == REQUEST_APPROVED
     # requester (discord 42) was DM'd the outcome
     assert any(uid == 42 for uid, _titles, _v in bot.sent)
+    # the original confirmation card no longer implies it is waiting for approval
+    status = next(field for field in card.embeds[-1].fields if field.name == "Status")
+    assert status.value == "⏳ Pending"
 
 
 @pytest.mark.asyncio

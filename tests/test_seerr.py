@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -405,6 +406,82 @@ async def test_get_request_parses_per_season_status():
 
     assert info.media_status == 4
     assert info.season_status == {1: 3, 4: 5}
+
+
+@pytest.mark.asyncio
+async def test_get_request_parses_download_percent_and_eta():
+    payload = {
+        "id": 10,
+        "status": 2,
+        "is4k": False,
+        "media": {
+            "status": 3,
+            "mediaType": "tv",
+            "tmdbId": 603,
+            # A season pack appears once per episode with the same downloadId.
+            "downloadStatus": [
+                {
+                    "downloadId": "abc",
+                    "size": 1000,
+                    "sizeLeft": 250,
+                    "estimatedCompletionTime": "2030-01-02T12:30:00.000Z",
+                },
+                {
+                    "downloadId": "abc",
+                    "size": 1000,
+                    "sizeLeft": 250,
+                    "estimatedCompletionTime": "2030-01-02T12:30:00.000Z",
+                },
+            ],
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = make_client(handler)
+    try:
+        info = await client.get_request(10)
+    finally:
+        await client.aclose()
+
+    assert info.download_percent == 75
+    assert info.download_eta == datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_get_request_uses_4k_download_status_and_skips_unknown_sizes():
+    payload = {
+        "id": 10,
+        "status": 2,
+        "is4k": True,
+        "media": {
+            "status": 3,
+            "mediaType": "movie",
+            "tmdbId": 603,
+            "downloadStatus": [{"downloadId": "hd", "size": 100, "sizeLeft": 0}],
+            "downloadStatus4k": [
+                {
+                    "downloadId": "uhd",
+                    "size": 0,
+                    "sizeLeft": 0,
+                    "timeLeft": "00:10:00",
+                }
+            ],
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = make_client(handler)
+    try:
+        info = await client.get_request(10)
+    finally:
+        await client.aclose()
+
+    assert info.download_percent is None  # unknown size => no guessed percentage
+    assert info.download_eta is not None  # timeLeft fallback still gives an ETA
 
 
 # -- get_quota -------------------------------------------------------------

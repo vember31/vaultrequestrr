@@ -65,7 +65,9 @@ user.
   Approve/Decline buttons, plus `/pending` and a dashboard queue
 - **Public request flow** — optionally make the search, season picker and
   confirmation public, and/or announce every request in a channel (pending or
-  auto-approved)
+  auto-approved). Confirmation/announcement cards show the content lifecycle:
+  Pending → Downloading (with percentage and a Discord-local ETA) → Now
+  available.
 - **Admin bulk linking** — import links from Discord IDs already stored in
   Seerr's notification settings, so users don't have to self-link first
 - **Notify me for existing requests** — if a movie or season is already

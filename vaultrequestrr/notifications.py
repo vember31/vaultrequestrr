@@ -17,6 +17,7 @@ import discord
 from discord.ext import tasks
 
 from .arr import ArrError
+from .request_cards import sync_request_status
 from .seerr import (
     ISSUE_RESOLVED,
     ISSUE_TYPE_LABELS,
@@ -25,6 +26,7 @@ from .seerr import (
     REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PARTIALLY_AVAILABLE,
+    STATUS_PROCESSING,
     PendingRequest,
     RequestInfo,
     SeerrError,
@@ -119,13 +121,24 @@ class NotificationService:
         return max(seconds, MIN_POLL_SECONDS)
 
     async def _target_interval(self) -> int:
-        """Tight when polling is the only delivery path; relaxed once a webhook exists."""
+        """Tight when polling is the only delivery path; relaxed once a webhook exists.
+
+        Requests still in flight keep the tighter cadence even with a webhook:
+        Seerr webhooks don't report download progress, and the card's percent /
+        ETA needs refreshing while content is pending or downloading.
+        """
         backstop = self._floor(self.bot.config.poll_interval_seconds)
+        try:
+            active = bool(await self.bot.store.pending_tracked())
+        except Exception:  # noqa: BLE001 - never let cadence logic break the poll
+            active = False
         try:
             has_webhook = bool(await self.bot.effective_webhook_secret())
         except Exception:  # noqa: BLE001 - never let cadence logic break the poll
             has_webhook = False
-        return backstop if has_webhook else min(backstop, self._floor(ACTIVE_POLL_SECONDS))
+        if active or not has_webhook:
+            return min(backstop, self._floor(ACTIVE_POLL_SECONDS))
+        return backstop
 
     async def _adapt_interval(self) -> None:
         target = await self._target_interval()
@@ -543,6 +556,12 @@ class NotificationService:
                 request_status=info.request_status,
                 notified_declined=True,  # finalise either way so we stop polling it
             )
+            await sync_request_status(
+                self.bot,
+                tracked.request_id,
+                request_status=info.request_status,
+                media_status=info.media_status,
+            )
             return
 
         if _request_available(tracked, info):
@@ -553,14 +572,40 @@ class NotificationService:
                 media_status=info.media_status,
                 notified_available=True,
             )
+            await sync_request_status(
+                self.bot,
+                tracked.request_id,
+                request_status=info.request_status,
+                media_status=info.media_status,
+                available=True,
+            )
             return
 
-        # Still in flight — just record the latest status.
+        # Still in flight — just record the latest status. Only edit the card
+        # when something changed, but keep refreshing while downloading so the
+        # percent and ETA stay current.
+        status_changed = (
+            tracked.request_status != info.request_status
+            or tracked.media_status != info.media_status
+        )
+        downloading = (
+            info.download_percent is not None
+            or info.media_status in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
+        )
         await self.bot.store.mark_tracked(
             tracked.request_id,
             request_status=info.request_status,
             media_status=info.media_status,
         )
+        if status_changed or downloading:
+            await sync_request_status(
+                self.bot,
+                tracked.request_id,
+                request_status=info.request_status,
+                media_status=info.media_status,
+                download_percent=info.download_percent,
+                download_eta=info.download_eta,
+            )
 
     # -- issues ------------------------------------------------------------
 
