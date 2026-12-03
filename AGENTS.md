@@ -70,8 +70,9 @@ and quality-of-life features listed below.
      removes it from the command tree; `true` restores it. The `ANIME_*` routing
      settings still exist.
    - `/invite` is admin-only by default. Allowed = IDs in `ADMIN_DISCORD_IDS` or
-     Discord server administrators. `INVITE_ADMINS_ONLY=false` restores the old
-     “any linked user” behavior.
+     Discord server administrators. The Settings → Plex checkbox toggles this;
+     `INVITE_ADMINS_ONLY=false` restores the old “any linked user” behavior and
+     overrides the dashboard when set.
 
 7. **Custom bot status.**
    - `BOT_STATUS_TEXT`, `BOT_STATUS_TYPE` (`playing`, `watching`, `listening`,
@@ -158,12 +159,8 @@ Dashboard → **Import**:
 
 - **Import from Seerr** scans each Seerr user's notification settings for
   Discord IDs and imports every non-conflicting ID.
-- **Manual bulk mapping** accepts:
-  - `discord_id,seerr_user_id`
-  - `discord_id,plex_username_or_email`
 - Existing links are kept; additional IDs are added; a Discord ID already tied
   to a different Seerr user is skipped as a conflict.
-- Manual mappings are written back to Seerr notification settings (best effort).
 - `AccountLinker.scan_seerr_discord_ids()` fetches notification settings with a
   concurrency cap of 8.
 
@@ -176,7 +173,8 @@ Some settings are env-first, others dashboard-first. Preserve this when editing.
   If both, auth is disabled.
 - Env wins when explicitly set:
   - `PLEX_TOKEN`, `PLEX_MACHINE_ID`, `PLEX_SERVER_NAME`,
-    `PLEX_INVITES_ENABLED`, `PLEX_INVITE_LIMIT`, `PLEX_SHARED_LIBRARIES`
+    `PLEX_INVITES_ENABLED`, `PLEX_INVITE_LIMIT`, `PLEX_SHARED_LIBRARIES`,
+    `INVITE_ADMINS_ONLY`
   - `ISSUE_NOTIFY_DISCORD_IDS`, `ISSUES_CHANNEL_ID`
   - `ALLOW_ALL_SEASONS`, `DISPLAY_TIMEZONE`
   - `PUBLIC_REQUESTS`, `PUBLIC_REQUEST_FLOW`, `REQUESTS_CHANNEL_ID`
@@ -201,7 +199,8 @@ Some settings are env-first, others dashboard-first. Preserve this when editing.
 - `/movie`, `/tv` — request media; public flow controlled by
   `PUBLIC_REQUEST_FLOW`.
 - `/anime` — removed unless `ENABLE_ANIME_COMMAND=true`.
-- `/invite` — admins/approvers or Discord server admins by default.
+- `/invite` — admins/approvers or Discord server admins by default; toggle on
+  Settings → Plex.
 - `/pending`, Approve/Decline buttons, dashboard approvals — gated by
   `ADMIN_DISCORD_IDS`.
 - `/issue`, `/quota`, `/myrequests`, `/linkstatus`, `/unlink`.
@@ -215,7 +214,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `260 passed`.
+- Local baseline: `264 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 

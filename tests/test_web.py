@@ -122,6 +122,7 @@ class FakeBot:
             requests_channel_id=None,
             allow_all_seasons=None,
             display_timezone=None,
+            invite_admins_only=None,
             plex_token=None,
             plex_machine_id=None,
             plex_server_name=None,
@@ -222,6 +223,14 @@ class FakeBot:
         if self.config.plex_shared_libraries is not None:
             return self.config.plex_shared_libraries
         return await self.store.get_setting("plex_shared_libraries") or ""
+
+    async def invite_admins_only(self):
+        if self.config.invite_admins_only is not None:
+            return self.config.invite_admins_only
+        stored = await self.store.get_setting("invite_admins_only")
+        if stored is None:
+            return True
+        return stored == "1"
 
     async def _anime_setting(self, key, env_default):
         stored = await self.store.get_setting(key)
@@ -796,6 +805,8 @@ async def test_plex_invite_settings_saved(client):
 
     page = await (await cli.get("/settings")).text()
     assert "Enable" in page and "Movies" in page  # library list rendered
+    # Admin-only invites default to on when neither env nor a saved value exists.
+    assert 'name="invite_admins_only" checked' in page
 
     resp = await cli.post(
         "/settings/plex",
@@ -804,8 +815,33 @@ async def test_plex_invite_settings_saved(client):
     )
     assert resp.status == 302
     assert await store.get_setting("plex_invites_enabled") == "1"
+    assert await store.get_setting("invite_admins_only") == "0"
     assert await store.get_setting("plex_invite_limit") == "5"
     assert await store.get_setting("plex_shared_libraries") == "1,2"
+
+    # Re-checking the box allows admins-only again.
+    await cli.post(
+        "/settings/plex",
+        data=[("enabled", "on"), ("invite_admins_only", "on"), ("limit", "5")],
+        allow_redirects=False,
+    )
+    assert await store.get_setting("invite_admins_only") == "1"
+
+
+@pytest.mark.asyncio
+async def test_plex_admin_only_invites_reflects_env(client):
+    cli, store, dash = client
+    await cli.post("/login", data={"password": "secret"})
+    await store.set_setting("plex_token", "owner-token")
+    await store.set_setting("plex_machine_id", "machine123")
+    await store.set_setting("plex_server_name", "Home")
+    dash.bot.plex = FakePlex()
+
+    dash.bot.config.invite_admins_only = False
+    page = await (await cli.get("/settings")).text()
+    assert 'name="invite_admins_only" checked' not in page
+    assert "INVITE_ADMINS_ONLY" in page
+    assert await dash.bot.invite_admins_only() is False
 
 
 @pytest.mark.asyncio
@@ -1304,19 +1340,10 @@ async def test_import_seerr_action_links_selected_user(client):
 
 
 @pytest.mark.asyncio
-async def test_import_manual_action_links_mapping(client):
-    cli, store, dash = client
-    dash.bot.seerr.users = [
-        SeerrUser(1, "Alice", "alice", "alice_plex", "alice@example.com"),
-    ]
+async def test_import_page_no_longer_offers_manual_mapping(client):
+    cli, _store, _dash = client
     await cli.post("/login", data={"password": "secret"})
 
-    resp = await cli.post(
-        "/import/manual",
-        data={"mappings": "444,alice@example.com"},
-        allow_redirects=False,
-    )
-    assert resp.status == 302
-    link = await store.get("444")
-    assert link is not None and link.seerr_user_id == 1
-    assert dash.bot.seerr.writebacks == [(1, "444")]
+    body = await (await cli.get("/import")).text()
+    assert "Manual bulk mapping" not in body
+    assert "/import/manual" not in body

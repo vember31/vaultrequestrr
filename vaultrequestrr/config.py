@@ -70,9 +70,9 @@ class Config:
     # Behaviour that used to be dashboard-only.
     allow_all_seasons: bool | None
     display_timezone: str | None
-    # Slash-command availability / permissions.
+    # Slash-command availability / permissions. None means "use the dashboard".
     enable_anime_command: bool
-    invite_admins_only: bool
+    invite_admins_only: bool | None
     # Discord presence/status. None means "use the dashboard value".
     bot_status_text: str | None
     bot_status_type: str | None
@@ -184,8 +184,8 @@ class Config:
             enable_anime_command=_bool(
                 os.getenv("ENABLE_ANIME_COMMAND"), default=False
             ),
-            invite_admins_only=_bool(
-                os.getenv("INVITE_ADMINS_ONLY"), default=True
+            invite_admins_only=_optional_bool(
+                os.getenv("INVITE_ADMINS_ONLY")
             ),
             bot_status_text=_optional_str(os.getenv("BOT_STATUS_TEXT")),
             bot_status_type=_optional_str(os.getenv("BOT_STATUS_TYPE")),

@@ -47,7 +47,6 @@ class LinkImportResult:
     linked: list[tuple[str, SeerrUser]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
 
     @property
     def summary(self) -> str:
@@ -56,8 +55,6 @@ class LinkImportResult:
             parts.append(f"{len(self.skipped)} skipped")
         if self.errors:
             parts.append(f"{len(self.errors)} error(s)")
-        if self.warnings:
-            parts.append(f"{len(self.warnings)} warning(s)")
         return "; ".join(parts) + "."
 
 
@@ -203,80 +200,6 @@ class AccountLinker:
 
         return result
 
-    async def import_manual(self, lines: list[str]) -> LinkImportResult:
-        """Link users from ``discord_id,seerr_user_id`` or identity lines.
-
-        The identity can be a numeric Seerr user id, or a Plex username/email.
-        Successful mappings are written back to Seerr's notification settings
-        (best effort) so a future scan sees them too.
-        """
-        result = LinkImportResult()
-        try:
-            users = await self._seerr.list_users()
-        except SeerrError as exc:
-            result.errors.append(f"Could not list Seerr users: {exc}")
-            return result
-
-        links = await self._store.list_links()
-        discord_to_seerr = {link.discord_id: link.seerr_user_id for link in links}
-        users_by_id = {user.id: user for user in users}
-
-        for line_number, raw_line in enumerate(lines, 1):
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = [part.strip() for part in line.replace("\t", ",").split(",", 1)]
-            if len(parts) != 2:
-                result.errors.append(
-                    f"Line {line_number}: expected "
-                    "discord_id,seerr_user_id_or_plex_identity."
-                )
-                continue
-            discord_id, identity = parts
-            if not discord_id.isdigit():
-                result.errors.append(
-                    f"Line {line_number}: Discord ID must be numeric."
-                )
-                continue
-            user = _resolve_import_user(identity, users_by_id, users)
-            if user is None:
-                result.errors.append(
-                    f"Line {line_number}: no Seerr user matches {identity!r}."
-                )
-                continue
-
-            label = _user_label(user)
-            existing_seerr = discord_to_seerr.get(discord_id)
-            if existing_seerr is not None:
-                if existing_seerr == user.id:
-                    result.skipped.append(
-                        f"Discord {discord_id} is already linked to {label}."
-                    )
-                else:
-                    result.skipped.append(
-                        f"Discord {discord_id} is already linked to Seerr user "
-                        f"{existing_seerr}."
-                    )
-                continue
-
-            await self._store.save(
-                discord_id=discord_id,
-                seerr_user_id=user.id,
-                plex_username=user.plex_username,
-                email=user.email,
-            )
-            discord_to_seerr[discord_id] = user.id
-            result.linked.append((discord_id, user))
-
-            try:
-                await self._seerr.add_discord_id(user.id, discord_id)
-            except SeerrError as exc:
-                result.warnings.append(
-                    f"{label}: linked locally, but Seerr write-back failed: {exc}"
-                )
-
-        return result
-
 
 def _discord_ids_from_settings(settings: dict) -> tuple[str, ...]:
     """Extract numeric Discord IDs from Seerr's legacy/new notification fields."""
@@ -293,24 +216,6 @@ def _discord_ids_from_settings(settings: dict) -> tuple[str, ...]:
         if value.isdigit() and value not in ids:
             ids.append(value)
     return tuple(ids)
-
-
-def _resolve_import_user(
-    identity: str,
-    users_by_id: dict[int, SeerrUser],
-    users: list[SeerrUser],
-) -> SeerrUser | None:
-    if identity.isdigit():
-        return users_by_id.get(int(identity))
-
-    needle = identity.strip().lower()
-    # Same priority order as find_user_by_plex_identity.
-    for field_name in ("email", "plex_username", "username", "display_name"):
-        for user in users:
-            value = getattr(user, field_name, None)
-            if value and value.strip().lower() == needle:
-                return user
-    return None
 
 
 def _user_label(user: SeerrUser) -> str:

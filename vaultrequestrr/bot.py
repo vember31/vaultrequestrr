@@ -149,6 +149,16 @@ class VaultRequestrr(commands.Bot):
             return self.config.plex_shared_libraries
         return await self.store.get_setting("plex_shared_libraries") or ""
 
+    # -- invite permission (env wins when explicitly set) -------------------
+
+    async def invite_admins_only(self) -> bool:
+        if self.config.invite_admins_only is not None:
+            return self.config.invite_admins_only
+        stored = await self.store.get_setting("invite_admins_only")
+        if stored is None:
+            return True
+        return stored == "1"
+
     # -- env-defined Radarr/Sonarr connections -----------------------------
 
     async def seed_env_arr_instances(self) -> None:

@@ -123,11 +123,14 @@ def test_command_defaults(monkeypatch):
 
     cfg = Config.from_env()
     assert cfg.enable_anime_command is False  # fork default
-    assert cfg.invite_admins_only is True
+    # Unset means the dashboard value wins; the effective default is True.
+    assert cfg.invite_admins_only is None
 
     monkeypatch.setenv("ENABLE_ANIME_COMMAND", "true")
+    monkeypatch.setenv("INVITE_ADMINS_ONLY", "true")
     cfg = Config.from_env()
     assert cfg.enable_anime_command is True
+    assert cfg.invite_admins_only is True
 
 
 def test_unknown_timezone_rejected(monkeypatch):

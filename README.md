@@ -67,8 +67,7 @@ user.
   confirmation public, and/or announce every request in a channel (pending or
   auto-approved)
 - **Admin bulk linking** — import links from Discord IDs already stored in
-  Seerr's notification settings, or paste bulk mappings, so users don't have to
-  self-link first
+  Seerr's notification settings, so users don't have to self-link first
 - **Notify me for existing requests** — if a movie or season is already
   requested, subscribe to its availability/decline DM instead of requesting a
   duplicate
@@ -81,7 +80,8 @@ user.
   import ([Issue Reporting and Re-grab](https://github.com/vancityactivist/vaultrequestrr/wiki/Issue-Reporting-and-Re-grab))
 - **DM notifications** — on availability, decline, and issue resolution — even for
   requests made in the Seerr web UI ([Notifications](https://github.com/vancityactivist/vaultrequestrr/wiki/Notifications))
-- **Plex invites** — linked users can invite friends, with per-user caps
+- **Plex invites** — linked users can invite friends, with per-user caps and an
+  admin-only permission toggle
   ([Plex Invites](https://github.com/vancityactivist/vaultrequestrr/wiki/Plex-Invites))
 - **Anime routing** — `/anime` targets dedicated anime Sonarr/Radarr instances
   ([Anime Requests](https://github.com/vancityactivist/vaultrequestrr/wiki/Anime-Requests))
@@ -96,7 +96,7 @@ user.
 | `/tv <title>` | Search for and request a TV show (with season selection) |
 | `/anime <title>` | Search anime and route it to the anime library (disabled by default in this fork; set `ENABLE_ANIME_COMMAND=true`) |
 | `/issue <title>` | Report a Video/Audio/Subtitle/Other problem with media on the server |
-| `/invite` | Invite a friend to Plex by email (admins/approvers by default; `INVITE_ADMINS_ONLY=false` allows any linked user) |
+| `/invite` | Invite a friend to Plex by email (admins/approvers by default; change this on Settings → Plex or set `INVITE_ADMINS_ONLY=false` to allow any linked user) |
 | `/quota` | Show your remaining request quota and when it resets |
 | `/myrequests` | List your recent requests and their current status |
 | `/pending` | (Admin) Review, approve, and decline requests awaiting approval |
@@ -112,13 +112,9 @@ Self-service linking still works, but users no longer have to link first. Open
   Discord IDs and offers to import them in bulk. Every Discord ID is imported;
   existing links are kept and conflicts with a different Seerr user are skipped,
   never overwritten.
-- **Manual bulk mapping** accepts one line per user:
-  - `discord_id,seerr_user_id`
-  - `discord_id,plex_username_or_email`
 
-Successful manual mappings are written back into Seerr's notification settings,
-so future scans can find them. The Import page is behind the normal dashboard
-authentication (or `WEB_AUTH_DISABLED` if you deliberately disabled it).
+The Import page is behind the normal dashboard authentication (or
+`WEB_AUTH_DISABLED` if you deliberately disabled it).
 
 When a request made in the Seerr web UI belongs to a user with multiple linked
 Discord IDs, availability/decline DMs go to **all** of them. Requests submitted

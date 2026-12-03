@@ -6,11 +6,11 @@ Flow:
            ->  share the server with them via the Plex API (Plex emails them)
 
 Invites are gated four ways: Plex must be connected and invites enabled by an
-admin, the inviter must be an admin/approver (unless
-``INVITE_ADMINS_ONLY=false``), the inviter must have linked their own
-Plex/Seerr account, and each user has a configurable cap on how many friends
-they can invite (default 3). Plex itself delivers the invite by email — Discord
-only triggers it.
+admin, the inviter must be an admin/approver (unless the dashboard's
+"admin-only invites" checkbox is off or ``INVITE_ADMINS_ONLY=false``), the
+inviter must have linked their own Plex/Seerr account, and each user has a
+configurable cap on how many friends they can invite (default 3). Plex itself
+delivers the invite by email — Discord only triggers it.
 """
 from __future__ import annotations
 
@@ -43,10 +43,11 @@ class InviteCog(commands.Cog):
         """Whether this user may use /invite.
 
         Defaults to the configured approver/admin list plus Discord server
-        administrators; set ``INVITE_ADMINS_ONLY=false`` to restore the old
-        "any linked user" rule.
+        administrators; an admin can change this on the dashboard's Plex tab,
+        and ``INVITE_ADMINS_ONLY=false`` (or the saved setting) restores the
+        old "any linked user" rule.
         """
-        if not self.bot.config.invite_admins_only:
+        if not await self.bot.invite_admins_only():
             return True
         if await self.bot.is_admin(user.id):
             return True

@@ -161,29 +161,6 @@ async def test_import_candidates_adds_new_ids_when_some_are_already_linked(store
 
 
 @pytest.mark.asyncio
-async def test_import_manual_by_identity_and_seerr_id(store):
-    seerr = seerr_with(import_handler)
-    linker = AccountLinker(seerr, store)
-    try:
-        result = await linker.import_manual(
-            [
-                "444,alice@example.com",
-                "445,alice_plex",
-                "555,2",
-                "not-a-line",
-            ]
-        )
-    finally:
-        await seerr.aclose()
-
-    assert {discord for discord, _ in result.linked} == {"444", "445", "555"}
-    assert (await store.get("444")).seerr_user_id == 1
-    assert (await store.get("445")).seerr_user_id == 1
-    assert (await store.get("555")).seerr_user_id == 2
-    assert result.errors  # malformed line reported
-
-
-@pytest.mark.asyncio
 async def test_link_survives_writeback_failure(store):
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path

@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from vaultrequestrr.bot import VaultRequestrr
 from vaultrequestrr.cogs.invites import InviteCog
 
 
@@ -47,7 +48,7 @@ class FakeStore:
 
 class FakeBot:
     def __init__(self, *, admin=False, admins_only=True, link=True):
-        self.config = SimpleNamespace(invite_admins_only=admins_only)
+        self._admins_only = admins_only
         self._admin = admin
         self.linker = FakeLinker(link)
         self.store = FakeStore()
@@ -55,6 +56,9 @@ class FakeBot:
 
     async def is_admin(self, discord_id):
         return self._admin
+
+    async def invite_admins_only(self):
+        return self._admins_only
 
     async def plex_invites_enabled(self):
         return True
@@ -119,3 +123,31 @@ async def test_send_invite_rechecks_admin_after_modal():
 
     assert interaction.followup.messages
     assert "Only admins" in interaction.followup.messages[0][0]
+
+
+class SettingStore:
+    def __init__(self, value):
+        self.value = value
+
+    async def get_setting(self, key):
+        return self.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env_value", "stored", "expected"),
+    [
+        (None, None, True),  # dashboard default is admin-only
+        (None, "0", False),  # dashboard opt-out
+        (None, "1", True),
+        (False, "1", False),  # explicit env overrides the dashboard
+        (True, "0", True),
+    ],
+)
+async def test_invite_admins_only_precedence(env_value, stored, expected):
+    bot = SimpleNamespace(
+        config=SimpleNamespace(invite_admins_only=env_value),
+        store=SettingStore(stored),
+    )
+
+    assert await VaultRequestrr.invite_admins_only(bot) is expected

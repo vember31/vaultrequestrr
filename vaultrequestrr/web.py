@@ -62,7 +62,6 @@ class WebDashboard:
                 web.post("/links/limit", self.limit_action),
                 web.get("/import", self.import_page),
                 web.post("/import/seerr", self.import_seerr_action),
-                web.post("/import/manual", self.import_manual_action),
                 web.get("/invites", self.invites_page),
                 web.get("/activity", self.activity_page),
                 web.get("/activity/detail", self.activity_detail),
@@ -313,7 +312,7 @@ class WebDashboard:
         return _html(_layout("Links", body))
 
     async def import_page(self, request: web.Request) -> web.Response:
-        """Admin bulk-link workflow: scan Seerr, plus a manual mapping form."""
+        """Admin bulk-link workflow: scan Seerr for Discord IDs to import."""
         scan_error = ""
         candidates = []
         try:
@@ -385,19 +384,6 @@ class WebDashboard:
               <tbody>{rows}</tbody>
             </table>
             <button type="submit">Import selected ({ready} ready)</button>
-          </form>
-        </div>
-        <div class="card">
-          <h2>Manual bulk mapping</h2>
-          <p class="muted small">Use this when Seerr has no Discord ID for a user.
-            One mapping per line, either <code>discord_id,seerr_user_id</code> or
-            <code>discord_id,plex_username_or_email</code>. Successful mappings are
-            written back into Seerr's notification settings so future scans see them.</p>
-          <form method="post" action="/import/manual">
-            <label class="field">Mappings
-              <textarea name="mappings" rows="8" placeholder="123456789012345678,alice_plex&#10;987654321098765432,42"></textarea>
-            </label>
-            <button type="submit">Import mappings</button>
           </form>
         </div>
         """
@@ -1206,18 +1192,6 @@ class WebDashboard:
             raise web.HTTPFound("/import?msg=" + _q(f"Seerr error: {exc}"))
         raise web.HTTPFound("/import?msg=" + _q(result.summary))
 
-    async def import_manual_action(self, request: web.Request) -> web.Response:
-        data = await request.post()
-        raw = str(data.get("mappings", ""))
-        lines = [line for line in raw.splitlines() if line.strip()]
-        if not lines:
-            raise web.HTTPFound("/import?msg=" + _q("No mappings supplied."))
-        try:
-            result = await self.bot.linker.import_manual(lines)
-        except SeerrError as exc:
-            raise web.HTTPFound("/import?msg=" + _q(f"Seerr error: {exc}"))
-        raise web.HTTPFound("/import?msg=" + _q(result.summary))
-
     async def issue_resolve_action(self, request: web.Request) -> web.Response:
         await self._set_issue_status(request, resolved=True)
 
@@ -1731,6 +1705,7 @@ class WebDashboard:
         server_name = await self.bot.plex_server_name() or "your Plex server"
         enabled = await self.bot.plex_invites_enabled()
         limit = str(await self.bot.plex_invite_limit())
+        admins_only = await self.bot.invite_admins_only()
         selected = {
             part.strip()
             for part in (await self.bot.plex_shared_libraries()).split(",")
@@ -1738,8 +1713,8 @@ class WebDashboard:
         }
         env_settings = (
             '<p class="muted small"><code>PLEX_INVITES_ENABLED</code>, '
-            '<code>PLEX_INVITE_LIMIT</code> and <code>PLEX_SHARED_LIBRARIES</code> '
-            "override these controls when set.</p>"
+            '<code>PLEX_INVITE_LIMIT</code>, <code>PLEX_SHARED_LIBRARIES</code> '
+            "and <code>INVITE_ADMINS_ONLY</code> override these controls when set.</p>"
         )
 
         lib_rows = ""
@@ -1765,6 +1740,8 @@ class WebDashboard:
         </p>
         <form method="post" action="/settings/plex">
           <label class="check"><input type="checkbox" name="enabled" {_checked(enabled)}> Enable <code>/invite</code> for linked users</label>
+          <label class="check"><input type="checkbox" name="invite_admins_only" {_checked(admins_only)}> Only admins and Discord server admins can use <code>/invite</code><br>
+            <span class="muted small">Untick to let any linked user invite friends. <code>INVITE_ADMINS_ONLY</code> overrides this when set.</span></label>
           <label class="field">Invites per user
             <input type="number" name="limit" min="0" value="{html.escape(limit)}">
           </label>
@@ -1822,6 +1799,9 @@ class WebDashboard:
         data = await request.post()
         await self.bot.store.set_setting(
             "plex_invites_enabled", "1" if "enabled" in data else "0"
+        )
+        await self.bot.store.set_setting(
+            "invite_admins_only", "1" if "invite_admins_only" in data else "0"
         )
         limit = str(data.get("limit", "3")).strip()
         if limit.isdigit():
