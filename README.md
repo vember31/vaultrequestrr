@@ -76,7 +76,9 @@ user.
   confirmation public, and/or announce every request in a channel (pending or
   auto-approved). Confirmation/announcement cards show the content lifecycle:
   Pending → Downloading (with percentage and a Discord-local ETA) → Now
-  available. The poller adapts to 30s while waiting and 10s while downloading.
+  available. Downloading starts only once Seerr reports an active queue item,
+  not as soon as the title is monitored. The poller adapts to 30s while waiting
+  and 10s while downloading.
 - **Admin bulk linking** — import links from Discord IDs already stored in
   Seerr's notification settings, so users don't have to self-link first
 - **Notify me for existing requests** — if a movie or season is already

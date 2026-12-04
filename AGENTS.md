@@ -53,6 +53,9 @@ and quality-of-life features listed below.
      unknown the percentage is omitted rather than guessed. Seerr's own
      Download Sync job refreshes that snapshot once a minute, so the card can
      only change at that cadence even though the bot may poll every 10s.
+   - "Downloading" is only shown when an item has actually started (Seerr
+     reports `status=downloading`, or bytes have moved). A title that is merely
+     monitored/PROCESSING — or queued at 0% — stays "Pending" until then.
    - The poller is adaptive: requests waiting for approval (or approved but
      not downloading) are checked every 30s, downloads every 10s, and once
      nothing is in flight it relaxes to `POLL_INTERVAL_SECONDS` (polling-only

@@ -504,7 +504,7 @@ def _tracked(**kw):
 def test_my_requests_embed_renders_statuses():
     rows = [
         _tracked(request_id=1, title="Avail", media_status=STATUS_AVAILABLE),
-        _tracked(request_id=2, title="Working", media_status=STATUS_PROCESSING),
+        _tracked(request_id=2, title="Waiting", media_status=STATUS_PROCESSING),
         _tracked(request_id=3, title="Nope", request_status=REQUEST_DECLINED),
         _tracked(request_id=4, title="Show", media_type="tv", seasons="all"),
         _tracked(
@@ -518,12 +518,14 @@ def test_my_requests_embed_renders_statuses():
     ]
     desc = _my_requests_embed(rows).description
     assert "✅ Now available" in desc and "Avail" in desc
-    assert "📥 Downloading" in desc
     assert "🚫 Not available" in desc
     assert "[Show](https://www.themoviedb.org/tv/1)" in desc
     assert "[All seasons](https://www.themoviedb.org/tv/1)" in desc
     assert "⏳ Pending" in desc  # the pending TV show
     assert "[Avail](https://www.themoviedb.org/movie/1)" in desc
+    waiting_line = next(line for line in desc.splitlines() if "Waiting" in line)
+    assert "⏳ Pending" in waiting_line  # monitored is not a download yet
+    assert "Downloading" not in waiting_line
     pending_line = next(line for line in desc.splitlines() if "PendingShow" in line)
     assert "⏳ Pending" in pending_line
     assert "Downloading" not in pending_line
