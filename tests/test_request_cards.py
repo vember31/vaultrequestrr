@@ -89,14 +89,26 @@ def _status_field(message):
         (REQUEST_PENDING, STATUS_PARTIALLY_AVAILABLE, "⏳ Pending"),
         (REQUEST_APPROVED, None, "⏳ Pending"),
         (REQUEST_APPROVED, STATUS_PENDING, "⏳ Pending"),
-        (REQUEST_APPROVED, STATUS_PROCESSING, "📥 Downloading"),
+        (REQUEST_APPROVED, STATUS_PROCESSING, "⏳ Pending"),
         (REQUEST_DECLINED, None, "🚫 Not available"),
-        (REQUEST_APPROVED, STATUS_PARTIALLY_AVAILABLE, "📥 Downloading"),
+        (REQUEST_APPROVED, STATUS_PARTIALLY_AVAILABLE, "⏳ Pending"),
         (REQUEST_APPROVED, STATUS_AVAILABLE, "✅ Now available"),
     ],
 )
 def test_request_status_display(request_status, media_status, expected):
     assert request_status_display(request_status, media_status)[0] == expected
+
+
+def test_processing_media_status_is_not_a_download():
+    """Seerr marks a monitored title PROCESSING before anything is grabbed."""
+    assert request_status_display(REQUEST_APPROVED, STATUS_PROCESSING)[0] == "⏳ Pending"
+
+
+def test_active_queue_item_shows_downloading():
+    value, _color = request_status_display(
+        REQUEST_APPROVED, STATUS_PROCESSING, downloading=True
+    )
+    assert value == "📥 Downloading"
 
 
 def test_landed_partial_season_request_shows_now_available():
@@ -111,6 +123,7 @@ def test_downloading_status_includes_percent_and_eta():
     value, _color = request_status_display(
         REQUEST_APPROVED,
         STATUS_PROCESSING,
+        downloading=True,
         download_percent=42,
         download_eta=eta,
     )
@@ -131,6 +144,7 @@ async def test_sync_updates_status_field_and_colour(store):
         10,
         request_status=REQUEST_APPROVED,
         media_status=STATUS_PROCESSING,
+        downloading=True,
         download_percent=42,
         download_eta=eta,
     )
@@ -148,6 +162,7 @@ async def test_sync_updates_status_field_and_colour(store):
         10,
         request_status=REQUEST_APPROVED,
         media_status=STATUS_PROCESSING,
+        downloading=True,
         download_percent=42,
         download_eta=eta,
     )

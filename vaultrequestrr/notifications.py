@@ -29,7 +29,6 @@ from .seerr import (
     REQUEST_PENDING,
     STATUS_AVAILABLE,
     STATUS_PARTIALLY_AVAILABLE,
-    STATUS_PROCESSING,
     PendingRequest,
     RequestInfo,
     SeerrError,
@@ -124,6 +123,8 @@ class NotificationService:
         self._last_external_sync = float("-inf")
         self._last_issue_poll = float("-inf")
         self._last_regrab_poll = float("-inf")
+        # Requests whose last poll saw an actual Radarr/Sonarr queue item.
+        self._downloading: set[int] = set()
 
     def start(self) -> None:
         if not self._loop.is_running():
@@ -140,20 +141,6 @@ class NotificationService:
     def _floor(self, seconds: int) -> int:
         return max(seconds, MIN_POLL_SECONDS)
 
-    @staticmethod
-    def _is_downloading(tracked: TrackedRequest) -> bool:
-        """Whether the last poll saw this request actively downloading.
-
-        A pending request can still have PROCESSING at the show level because
-        another season or an older request exists, so only approved requests
-        count as downloading.
-        """
-        return (
-            tracked.request_status != REQUEST_PENDING
-            and tracked.media_status
-            in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
-        )
-
     async def _target_interval(self) -> int:
         """30s while waiting, 10s while downloading, then the idle backstop.
 
@@ -167,7 +154,7 @@ class NotificationService:
         except Exception:  # noqa: BLE001 - never let cadence logic break the poll
             active = []
         if active:
-            if any(self._is_downloading(tracked) for tracked in active):
+            if any(tracked.request_id in self._downloading for tracked in active):
                 return DOWNLOADING_POLL_SECONDS
             return PENDING_POLL_SECONDS
         try:
@@ -590,6 +577,7 @@ class NotificationService:
             info = await self.bot.seerr.get_request(tracked.request_id)
         except SeerrError as exc:
             if "404" in str(exc):  # request deleted in Seerr — stop tracking
+                self._downloading.discard(tracked.request_id)
                 await self.bot.store.remove_tracked(tracked.request_id)
             else:
                 logger.debug("Could not refresh request %s: %s", tracked.request_id, exc)
@@ -597,6 +585,7 @@ class NotificationService:
 
         # Declined takes priority over availability.
         if info.request_status == REQUEST_DECLINED:
+            self._downloading.discard(tracked.request_id)
             if runtime.notify_on_declined and not tracked.notified_declined:
                 await self._dm(tracked, available=False)
             await self.bot.store.mark_tracked(
@@ -613,6 +602,7 @@ class NotificationService:
             return
 
         if _request_available(tracked, info):
+            self._downloading.discard(tracked.request_id)
             if runtime.notify_on_available and not tracked.notified_available:
                 await self._dm(tracked, available=True)
             await self.bot.store.mark_tracked(
@@ -636,10 +626,15 @@ class NotificationService:
             tracked.request_status != info.request_status
             or tracked.media_status != info.media_status
         )
+        # media_status PROCESSING only means "monitored"; wait for an actual
+        # queue item before calling it a download (and tightening the poll).
         downloading = (
-            info.download_percent is not None
-            or info.media_status in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
+            info.downloading and info.request_status != REQUEST_PENDING
         )
+        if downloading:
+            self._downloading.add(tracked.request_id)
+        else:
+            self._downloading.discard(tracked.request_id)
         if status_changed:
             await self.bot.store.mark_tracked(
                 tracked.request_id,
@@ -652,6 +647,7 @@ class NotificationService:
                 tracked.request_id,
                 request_status=info.request_status,
                 media_status=info.media_status,
+                downloading=downloading,
                 download_percent=info.download_percent,
                 download_eta=info.download_eta,
             )

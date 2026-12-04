@@ -228,6 +228,7 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
         media_status=STATUS_PROCESSING,
         media_type="movie",
         tmdb_id=603,
+        downloading=True,
         download_percent=42,
         download_eta=eta,
     )
@@ -254,6 +255,7 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
         media_status=STATUS_PROCESSING,
         media_type="movie",
         tmdb_id=603,
+        downloading=True,
         download_percent=60,
         download_eta=eta,
     )
@@ -268,6 +270,33 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
 
 
 @pytest.mark.asyncio
+async def test_poll_keeps_card_pending_until_download_starts(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,  # monitored in Radarr, nothing grabbed yet
+        media_type="movie",
+        tmdb_id=603,
+        downloading=False,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+
+    await NotificationService(bot)._poll()
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert status.value == "⏳ Pending"
+    assert message.edits == []
+
+
+@pytest.mark.asyncio
 async def test_active_requests_use_pending_then_downloading_cadence(store):
     await _track(store)
     bot = FakeBot(store, FakeSeerr())
@@ -278,22 +307,50 @@ async def test_active_requests_use_pending_then_downloading_cadence(store):
     # Waiting for approval / not downloading yet: check Seerr every 30s.
     assert await svc._target_interval() == 30
 
-    # A pending request can have a PROCESSING show rollup from another season;
-    # that must not count as this request downloading.
-    await store.mark_tracked(
-        10, request_status=REQUEST_PENDING, media_status=STATUS_PROCESSING
-    )
-    assert await svc._target_interval() == 30
-
-    # Approved and downloading: tighten to 10s.
+    # A PROCESSING media status alone must not tighten the cadence; only a real
+    # queue item recorded by _check_one does.
     await store.mark_tracked(
         10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING
     )
+    assert await svc._target_interval() == 30
+    svc._downloading.add(10)
     assert await svc._target_interval() == 10
 
     # Finalised: relax to the configured backstop.
     await store.mark_tracked(10, notified_declined=True)
     assert await svc._target_interval() == 600
+
+
+@pytest.mark.asyncio
+async def test_check_one_detects_only_an_active_download(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_percent=0,
+        downloading=False,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    svc = NotificationService(bot)
+
+    await svc._check_one(await store.get_tracked(10))
+    assert await svc._target_interval() == 30
+
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_percent=1,
+        downloading=True,
+    )
+    bot.seerr.info = info
+    await svc._check_one(await store.get_tracked(10))
+    assert await svc._target_interval() == 10
 
 
 @pytest.mark.asyncio

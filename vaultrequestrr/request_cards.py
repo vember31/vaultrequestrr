@@ -17,8 +17,6 @@ from .seerr import (
     REQUEST_DECLINED,
     REQUEST_PENDING,
     STATUS_AVAILABLE,
-    STATUS_PARTIALLY_AVAILABLE,
-    STATUS_PROCESSING,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,14 +43,16 @@ def request_status_display(
     media_status: int | None,
     *,
     available: bool = False,
+    downloading: bool = False,
     download_percent: int | None = None,
     download_eta: datetime | None = None,
 ) -> tuple[str, discord.Color]:
     """Text and colour for the current content lifecycle state.
 
     Approval is deliberately not a visible state: a request stays "Pending"
-    until the download starts, then "Downloading", then "Now available". The
-    only exception is a declined request, which can never progress.
+    until Seerr reports an active download queue item, then "Downloading", then
+    "Now available". The only exception is a declined request, which can never
+    progress.
     """
     if request_status == REQUEST_DECLINED:
         return "🚫 Not available", discord.Color.red()
@@ -63,10 +63,9 @@ def request_status_display(
     # different season or an older request.
     if request_status == REQUEST_PENDING:
         return "⏳ Pending", discord.Color.gold()
-    if (
-        download_percent is not None
-        or media_status in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
-    ):
+    # media_status PROCESSING only means "monitored in Radarr/Sonarr", not that
+    # bytes are moving. Wait for an actual queue item (info.downloading).
+    if downloading:
         details = []
         if download_percent is not None:
             details.append(f"{download_percent}%")
@@ -147,6 +146,7 @@ async def sync_request_status(
     request_status: int | None,
     media_status: int | None,
     available: bool = False,
+    downloading: bool = False,
     download_percent: int | None = None,
     download_eta: datetime | None = None,
     skip_message_id: int | None = None,
@@ -166,6 +166,7 @@ async def sync_request_status(
         request_status,
         media_status,
         available=available,
+        downloading=downloading,
         download_percent=download_percent,
         download_eta=download_eta,
     )
