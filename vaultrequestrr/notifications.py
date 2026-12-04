@@ -11,6 +11,7 @@ available / declined, then stops tracking it.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 
 import discord
@@ -45,11 +46,23 @@ class SubscriptionResult:
     already_available: bool = False
     declined: bool = False
 
-# When no Seerr webhook is configured, polling is the only delivery path, so we
-# poll at this tighter cadence for near-real-time DMs. With a webhook set, the
-# poller relaxes to the (longer) configured POLL_INTERVAL_SECONDS as a backstop.
+# Adaptive polling. Requests that are waiting for approval (or approved but
+# not downloading yet) only need a status check every 30s; once a download is
+# active we tighten to 10s so Discord reflects Seerr's progress promptly.
+# When nothing is in flight the poller relaxes to POLL_INTERVAL_SECONDS (600s
+# by default) unless no webhook is configured, in which case it stays at a
+# 120s discovery cadence so web-UI requests are still adopted.
+PENDING_POLL_SECONDS = 30
+DOWNLOADING_POLL_SECONDS = 10
 ACTIVE_POLL_SECONDS = 120
-MIN_POLL_SECONDS = 30
+MIN_POLL_SECONDS = 10
+
+# The main loop may tick every 10s while downloading, but these side tasks do
+# not need that frequency. Gate them independently so a tight request cadence
+# doesn't hammer Seerr's request list, issues or arr queue.
+EXTERNAL_SYNC_SECONDS = 120
+ISSUE_POLL_SECONDS = 60
+REGRAB_POLL_SECONDS = 30
 
 # Re-grab import watching: give the download client a moment to surface the
 # queue item before judging, and only call a re-grab dead once the queue has
@@ -106,6 +119,11 @@ class NotificationService:
         # Start tight; the first poll re-evaluates and relaxes if a webhook exists.
         self._loop = tasks.loop(seconds=self._floor(ACTIVE_POLL_SECONDS))(self._poll)
         self._loop.before_loop(self._before_loop)
+        # Side-task schedules, independent of the request-status tick. Start
+        # due so the first poll always runs each one.
+        self._last_external_sync = float("-inf")
+        self._last_issue_poll = float("-inf")
+        self._last_regrab_poll = float("-inf")
 
     def start(self) -> None:
         if not self._loop.is_running():
@@ -122,23 +140,42 @@ class NotificationService:
     def _floor(self, seconds: int) -> int:
         return max(seconds, MIN_POLL_SECONDS)
 
-    async def _target_interval(self) -> int:
-        """Tight when polling is the only delivery path; relaxed once a webhook exists.
+    @staticmethod
+    def _is_downloading(tracked: TrackedRequest) -> bool:
+        """Whether the last poll saw this request actively downloading.
 
-        Requests still in flight keep the tighter cadence even with a webhook:
-        Seerr webhooks don't report download progress, and the card's percent /
-        ETA needs refreshing while content is pending or downloading.
+        A pending request can still have PROCESSING at the show level because
+        another season or an older request exists, so only approved requests
+        count as downloading.
+        """
+        return (
+            tracked.request_status != REQUEST_PENDING
+            and tracked.media_status
+            in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
+        )
+
+    async def _target_interval(self) -> int:
+        """30s while waiting, 10s while downloading, then the idle backstop.
+
+        Webhooks only fire when a request is approved/declined/available; they
+        don't carry download progress, so in-flight requests must keep polling
+        even when a webhook is configured.
         """
         backstop = self._floor(self.bot.config.poll_interval_seconds)
         try:
-            active = bool(await self.bot.store.pending_tracked())
+            active = await self.bot.store.pending_tracked()
         except Exception:  # noqa: BLE001 - never let cadence logic break the poll
-            active = False
+            active = []
+        if active:
+            if any(self._is_downloading(tracked) for tracked in active):
+                return DOWNLOADING_POLL_SECONDS
+            return PENDING_POLL_SECONDS
         try:
             has_webhook = bool(await self.bot.effective_webhook_secret())
         except Exception:  # noqa: BLE001 - never let cadence logic break the poll
             has_webhook = False
-        if active or not has_webhook:
+        if not has_webhook:
+            # Polling is the only way to discover web-UI requests.
             return min(backstop, self._floor(ACTIVE_POLL_SECONDS))
         return backstop
 
@@ -504,12 +541,17 @@ class NotificationService:
             await self._apply_issue_status(tracked, status)
 
     async def _poll(self) -> None:
+        now = time.monotonic()
+
         # Discover web-UI requests first so a newly adopted one gets checked
-        # (and possibly DMed) in this same cycle.
-        try:
-            await self._sync_external_requests()
-        except Exception:  # noqa: BLE001 - never let the loop die
-            logger.exception("Failed to sync external requests")
+        # (and possibly DMed) in this same cycle. The main loop may be running
+        # every 10s during a download, so this sweep is gated separately.
+        if now - self._last_external_sync >= EXTERNAL_SYNC_SECONDS:
+            self._last_external_sync = now
+            try:
+                await self._sync_external_requests()
+            except Exception:  # noqa: BLE001 - never let the loop die
+                logger.exception("Failed to sync external requests")
 
         try:
             pending = await self.bot.store.pending_tracked()
@@ -523,15 +565,19 @@ class NotificationService:
             except Exception:  # noqa: BLE001
                 logger.exception("Error checking tracked request %s", tracked.request_id)
 
-        try:
-            await self._poll_issues()
-        except Exception:  # noqa: BLE001
-            logger.exception("Failed to poll tracked issues")
+        if now - self._last_issue_poll >= ISSUE_POLL_SECONDS:
+            self._last_issue_poll = now
+            try:
+                await self._poll_issues()
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to poll tracked issues")
 
-        try:
-            await self._poll_regrabs()
-        except Exception:  # noqa: BLE001
-            logger.exception("Failed to poll in-flight re-grabs")
+        if now - self._last_regrab_poll >= REGRAB_POLL_SECONDS:
+            self._last_regrab_poll = now
+            try:
+                await self._poll_regrabs()
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to poll in-flight re-grabs")
 
         try:
             await self._adapt_interval()
@@ -594,11 +640,12 @@ class NotificationService:
             info.download_percent is not None
             or info.media_status in (STATUS_PROCESSING, STATUS_PARTIALLY_AVAILABLE)
         )
-        await self.bot.store.mark_tracked(
-            tracked.request_id,
-            request_status=info.request_status,
-            media_status=info.media_status,
-        )
+        if status_changed:
+            await self.bot.store.mark_tracked(
+                tracked.request_id,
+                request_status=info.request_status,
+                media_status=info.media_status,
+            )
         if status_changed or downloading:
             await sync_request_status(
                 self.bot,

@@ -268,17 +268,31 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
 
 
 @pytest.mark.asyncio
-async def test_active_requests_keep_tight_poll_cadence_with_webhook(store):
+async def test_active_requests_use_pending_then_downloading_cadence(store):
     await _track(store)
     bot = FakeBot(store, FakeSeerr())
     bot.webhook_secret = "secret"
     bot.config.poll_interval_seconds = 600
     svc = NotificationService(bot)
 
-    assert await svc._target_interval() == 120
+    # Waiting for approval / not downloading yet: check Seerr every 30s.
+    assert await svc._target_interval() == 30
 
+    # A pending request can have a PROCESSING show rollup from another season;
+    # that must not count as this request downloading.
+    await store.mark_tracked(
+        10, request_status=REQUEST_PENDING, media_status=STATUS_PROCESSING
+    )
+    assert await svc._target_interval() == 30
+
+    # Approved and downloading: tighten to 10s.
+    await store.mark_tracked(
+        10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING
+    )
+    assert await svc._target_interval() == 10
+
+    # Finalised: relax to the configured backstop.
     await store.mark_tracked(10, notified_declined=True)
-
     assert await svc._target_interval() == 600
 
 

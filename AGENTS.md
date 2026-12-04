@@ -1,6 +1,6 @@
 # AGENTS.md — VaultRequestrr fork
 
-Last updated: 2026-12-02
+Last updated: 2026-12-04
 
 - Fork: <https://github.com/vember31/vaultrequestrr>
 - Upstream: <https://github.com/vancityactivist/vaultrequestrr>
@@ -50,11 +50,17 @@ and quality-of-life features listed below.
    - Seerr exposes download progress as `media.downloadStatus` /
      `downloadStatus4k` on `GET /request/{id}`. Items are de-duplicated by
      `downloadId` (season packs appear once per episode); if any size is
-     unknown the percentage is omitted rather than guessed.
-   - While any tracked request is still in flight, the poller keeps the 120s
-     active cadence even when a Seerr webhook is configured (webhooks don't
-     carry download progress). With no active requests it relaxes to
-     `POLL_INTERVAL_SECONDS`.
+     unknown the percentage is omitted rather than guessed. Seerr's own
+     Download Sync job refreshes that snapshot once a minute, so the card can
+     only change at that cadence even though the bot may poll every 10s.
+   - The poller is adaptive: requests waiting for approval (or approved but
+     not downloading) are checked every 30s, downloads every 10s, and once
+     nothing is in flight it relaxes to `POLL_INTERVAL_SECONDS` (polling-only
+     setups without a webhook stay at 120s for external-request discovery).
+     Webhooks only signal request/issue transitions, not download progress.
+   - `channel_id`/`message_id` in `request_messages` and `issue_messages` are
+     `BIGINT` on PostgreSQL; Discord snowflakes exceed 32-bit INTEGER. Older
+     PostgreSQL databases are widened automatically on connect.
 
 3. **Multiple Discord IDs per Seerr user are supported.**
    - `account_links` can contain several rows with the same `seerr_user_id`.

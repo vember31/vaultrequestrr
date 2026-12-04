@@ -415,8 +415,8 @@ class VaultRequestrr(commands.Bot):
         if self.config.poll_interval_seconds > 0:
             self.notifications.start()
             logger.info(
-                "Notification poller started (adaptive: tight until a Seerr webhook is "
-                "configured, then relaxes to a %ds backstop)",
+                "Notification poller started (adaptive: 30s pending, 10s "
+                "downloading, %ds idle backstop)",
                 self.config.poll_interval_seconds,
             )
 

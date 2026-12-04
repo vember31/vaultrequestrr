@@ -78,15 +78,15 @@ CREATE TABLE IF NOT EXISTS invites (
 
 CREATE TABLE IF NOT EXISTS issue_messages (
     issue_id    INTEGER NOT NULL,
-    channel_id  INTEGER NOT NULL,
-    message_id  INTEGER NOT NULL,
+    channel_id  BIGINT NOT NULL,
+    message_id  BIGINT NOT NULL,
     PRIMARY KEY (issue_id, message_id)
 );
 
 CREATE TABLE IF NOT EXISTS request_messages (
     request_id  INTEGER NOT NULL,
-    channel_id  INTEGER NOT NULL,
-    message_id  INTEGER NOT NULL,
+    channel_id  BIGINT NOT NULL,
+    message_id  BIGINT NOT NULL,
     PRIMARY KEY (request_id, message_id)
 );
 
@@ -122,6 +122,15 @@ _MIGRATIONS = {
         # 'seerr' (made in the Seerr web UI and adopted by the notifier).
         "source": "TEXT NOT NULL DEFAULT 'bot'",
     },
+}
+
+# Discord channel/message IDs are snowflakes: they exceed PostgreSQL's 32-bit
+# INTEGER range. SQLite's INTEGER is already 64-bit, but existing PostgreSQL
+# installs need these columns widened or every card-tracking insert fails with
+# "integer out of range".
+_POSTGRES_BIGINT_COLUMNS = {
+    "issue_messages": ("channel_id", "message_id"),
+    "request_messages": ("channel_id", "message_id"),
 }
 
 
@@ -398,6 +407,24 @@ class LinkStore:
                     await self._backend.execute(
                         f"ALTER TABLE {table} ADD COLUMN {name} {decl}"
                     )
+        if self.is_postgres:
+            await self._widen_discord_id_columns()
+
+    async def _widen_discord_id_columns(self) -> None:
+        """Widen message/channel IDs on PostgreSQL installs created before BIGINT."""
+        for table, columns in _POSTGRES_BIGINT_COLUMNS.items():
+            rows = await self._backend.fetchall(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_name = ? AND table_schema = current_schema()",
+                (table,),
+            )
+            types = {row["column_name"]: row["data_type"] for row in rows}
+            for column in columns:
+                if types.get(column) == "bigint":
+                    continue
+                await self._backend.execute(
+                    f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT"
+                )
 
     @property
     def _backend(self) -> _SQLiteBackend | _PostgresBackend:
