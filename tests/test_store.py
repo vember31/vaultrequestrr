@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 import pytest
 
-from vaultrequestrr.store import LinkStore
+from vaultrequestrr.store import LinkStore, _SCHEMA, _postgres_schema
 
 
 @pytest.fixture
@@ -301,6 +301,13 @@ async def test_issue_messages_roundtrip(store):
     assert len(await store.list_issue_messages(6)) == 1
 
 
+def test_discord_snowflake_columns_are_bigint():
+    """Discord IDs exceed 32-bit INTEGER; PostgreSQL must store them as BIGINT."""
+    schema = _postgres_schema(_SCHEMA)
+    assert schema.count("channel_id  BIGINT NOT NULL") == 2
+    assert schema.count("message_id  BIGINT NOT NULL") == 2
+
+
 @pytest.mark.asyncio
 async def test_regrab_columns_added_on_migration(tmp_path):
     """A DB created before the re-grab columns shipped gets them on connect."""
@@ -450,6 +457,24 @@ async def test_postgres_backend_roundtrip():
         await store.add_tracked_issue(5, "123", "movie", 603, "Matrix", 1, "bad", 1, 2, 3)
         issue = await store.get_tracked_issue(5)
         assert issue is not None and issue.problem_season == 2
+
+        # Discord snowflakes must survive the PostgreSQL round-trip; 32-bit
+        # INTEGER columns raised "integer out of range" and silently disabled
+        # request/issue card tracking.
+        channel_id = 713741568749731890
+        message_id = 1578207228207562874
+        await store.add_request_message(1, channel_id, message_id)
+        request_cards = await store.list_request_messages(1)
+        assert (request_cards[0].channel_id, request_cards[0].message_id) == (
+            channel_id,
+            message_id,
+        )
+        await store.add_issue_message(5, channel_id, message_id)
+        issue_cards = await store.list_issue_messages(5)
+        assert (issue_cards[0].channel_id, issue_cards[0].message_id) == (
+            channel_id,
+            message_id,
+        )
 
         await store.upsert_arr_instance(
             "env-radarr",

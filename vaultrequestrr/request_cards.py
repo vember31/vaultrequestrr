@@ -24,6 +24,22 @@ from .seerr import (
 logger = logging.getLogger(__name__)
 
 
+def _status_cache(  # type: ignore[no-untyped-def]
+    bot,
+) -> dict[tuple[int, int], tuple[str, int]]:
+    """Per-bot cache of the last status rendered on each card.
+
+    The download poller can run every ten seconds, but Seerr only refreshes its
+    queue snapshot once a minute. Remembering the rendered text avoids fetching
+    and editing Discord messages whose content hasn't changed.
+    """
+    cache = getattr(bot, "_request_card_status", None)
+    if cache is None:
+        cache = {}
+        setattr(bot, "_request_card_status", cache)
+    return cache
+
+
 def request_status_display(
     request_status: int | None,
     media_status: int | None,
@@ -80,12 +96,15 @@ async def remember_request_message(
         return
     try:
         await bot.store.add_request_message(request_id, resolved_channel, message_id)
-    except Exception:  # noqa: BLE001 - tracking must never fail a request
-        logger.debug(
-            "Could not remember request card %s for request %s",
+    except Exception as exc:  # noqa: BLE001 - tracking must never fail a request
+        # Warning (not debug): a failure here silently disables all later status
+        # edits for this request, which is exactly the bug that made cards stay
+        # "Pending" forever on PostgreSQL before channel/message IDs were BIGINT.
+        logger.warning(
+            "Could not remember request card %s for request %s: %s",
             message_id,
             request_id,
-            exc_info=True,
+            exc,
         )
 
 
@@ -150,9 +169,14 @@ async def sync_request_status(
         download_percent=download_percent,
         download_eta=download_eta,
     )
+    cache = _status_cache(bot)
+    rendered = (value, color.value)
     for record in records:
         if skip_message_id is not None and record.message_id == skip_message_id:
             continue
+        key = (record.channel_id, record.message_id)
+        if cache.get(key) == rendered:
+            continue  # unchanged since the last successful sync
         try:
             channel = bot.get_channel(record.channel_id)
             if channel is None:
@@ -163,6 +187,7 @@ async def sync_request_status(
             message = await channel.fetch_message(record.message_id)
         except discord.NotFound:
             # The card was deleted; stop trying to edit it on every poll.
+            cache.pop(key, None)
             try:
                 await bot.store.remove_request_message(
                     request_id, record.message_id
@@ -185,6 +210,7 @@ async def sync_request_status(
                 continue
             if _apply_status(embeds, value, color):
                 await message.edit(embeds=embeds)
+            cache[key] = rendered
         except discord.HTTPException as exc:
             logger.debug(
                 "Could not update request %s card %s: %s",

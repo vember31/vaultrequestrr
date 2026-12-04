@@ -35,8 +35,10 @@ class FakeChannel:
     def __init__(self, channel_id):
         self.id = channel_id
         self.messages = {}
+        self.fetches = 0
 
     async def fetch_message(self, message_id):
+        self.fetches += 1
         return self.messages[message_id]
 
 
@@ -140,7 +142,7 @@ async def test_sync_updates_status_field_and_colour(store):
         e.color == discord.Color.blurple() for e in message.embeds
     )
 
-    # A second sync with no state change must not hit the Discord edit API again.
+    # A second sync with no state change must not hit the Discord API again.
     await sync_request_status(
         bot,
         10,
@@ -150,6 +152,7 @@ async def test_sync_updates_status_field_and_colour(store):
         download_eta=eta,
     )
     assert len(message.edits) == 1
+    assert channel.fetches == 1  # unchanged cards are skipped before fetching
 
 
 @pytest.mark.asyncio
