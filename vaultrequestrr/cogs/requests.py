@@ -445,7 +445,11 @@ class RequestCog(commands.Cog):
             timezone_name=timezone_name,
         )
         body = embeds[-1]  # single card; poster is a thumbnail
-        if user_id is not None:
+        # Quota is opt-in: keep it off the confirmation card unless enabled.
+        runtime = getattr(self.bot, "runtime", None)
+        if user_id is not None and getattr(
+            runtime, "show_quota_in_notifications", False
+        ):
             try:
                 quota = await self.bot.seerr.get_quota(user_id)
                 line = format_quota_line(quota.movie if media_type == "movie" else quota.tv)

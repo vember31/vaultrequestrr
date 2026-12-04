@@ -881,7 +881,7 @@ class NotificationService:
             body.set_thumbnail(url=poster_url)
         body.add_field(name="Type", value=kind, inline=True)
 
-        # Remind them what's left in their quota (best-effort).
+        # Remind them what's left in their quota (best-effort, when enabled).
         await self._add_quota_field(body, tracked)
 
         body.set_footer(text=brand_label())
@@ -928,7 +928,10 @@ class NotificationService:
     async def _add_quota_field(
         self, embed: discord.Embed, tracked: TrackedRequest
     ) -> None:
-        """Append a remaining-quota reminder for the tracked media type, if we can."""
+        """Append a remaining-quota reminder for the tracked media type, if enabled."""
+        runtime = getattr(self.bot, "runtime", None)
+        if not getattr(runtime, "show_quota_in_notifications", False):
+            return
         try:
             link = await self.bot.store.get(tracked.discord_id)
             if link is None:

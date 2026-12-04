@@ -47,6 +47,9 @@ class Config:
     notify_on_available: bool
     notify_on_declined: bool
     notify_on_issue_resolved: bool
+    # Show remaining quota in request confirmations and notification DMs.
+    # None means "use the dashboard value" (hidden by default).
+    show_quota_in_notifications: bool | None
     # Also DM for requests made outside the bot (e.g. the Seerr web UI),
     # for users who have linked their account. Overridable via the dashboard.
     track_external_requests: bool
@@ -167,6 +170,9 @@ class Config:
             notify_on_declined=_bool(os.getenv("NOTIFY_ON_DECLINED"), default=True),
             notify_on_issue_resolved=_bool(
                 os.getenv("NOTIFY_ON_ISSUE_RESOLVED"), default=True
+            ),
+            show_quota_in_notifications=_optional_bool(
+                os.getenv("SHOW_QUOTA_IN_NOTIFICATIONS")
             ),
             track_external_requests=_bool(
                 os.getenv("TRACK_EXTERNAL_REQUESTS"), default=True

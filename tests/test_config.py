@@ -91,6 +91,7 @@ def test_web_only_settings_have_env_fallbacks(monkeypatch):
     monkeypatch.setenv("ISSUE_NOTIFY_DISCORD_IDS", "9,10")
     monkeypatch.setenv("ISSUES_CHANNEL_ID", "456")
     monkeypatch.setenv("ALLOW_ALL_SEASONS", "false")
+    monkeypatch.setenv("SHOW_QUOTA_IN_NOTIFICATIONS", "true")
     monkeypatch.setenv("DISPLAY_TIMEZONE", "Europe/London")
     monkeypatch.setenv("ENABLE_ANIME_COMMAND", "false")
     monkeypatch.setenv("INVITE_ADMINS_ONLY", "false")
@@ -114,6 +115,7 @@ def test_web_only_settings_have_env_fallbacks(monkeypatch):
     assert cfg.issue_notify_discord_ids == (9, 10)
     assert cfg.issues_channel_id == 456
     assert cfg.allow_all_seasons is False
+    assert cfg.show_quota_in_notifications is True
     assert cfg.display_timezone == "Europe/London"
     assert cfg.enable_anime_command is False
     assert cfg.invite_admins_only is False
@@ -135,6 +137,8 @@ def test_command_defaults(monkeypatch):
     assert cfg.enable_anime_command is False  # fork default
     # Unset means the dashboard value wins; the effective default is True.
     assert cfg.invite_admins_only is None
+    # Quota visibility is dashboard-first and hidden by default when unset.
+    assert cfg.show_quota_in_notifications is None
 
     monkeypatch.setenv("ENABLE_ANIME_COMMAND", "true")
     monkeypatch.setenv("INVITE_ADMINS_ONLY", "true")

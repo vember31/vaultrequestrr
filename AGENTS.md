@@ -132,6 +132,14 @@ and quality-of-life features listed below.
      details (runtime, credits, ...) for the current page, not just the
      lightweight search payload.
 
+10. **Quota in notifications is opt-in.**
+    - Remaining quota is hidden from request confirmations and availability/
+      decline DMs by default (`SHOW_QUOTA_IN_NOTIFICATIONS` unset/false).
+    - Enable with `SHOW_QUOTA_IN_NOTIFICATIONS=true` or Settings → General.
+      Dashboard changes persist in `app_settings`; an explicit env value wins.
+    - `/quota` always works, and the out-of-quota request warning still shows
+      the quota line because it explains why the request was blocked.
+
 ## Repository map
 
 - `vaultrequestrr/bot.py` — Discord bootstrap, runtime settings restore,
@@ -230,6 +238,7 @@ Some settings are env-first, others dashboard-first. Preserve this when editing.
   - `ISSUE_NOTIFY_DISCORD_IDS`, `ISSUES_CHANNEL_ID`
   - `ALLOW_ALL_SEASONS`, `DISPLAY_TIMEZONE`
   - `PUBLIC_REQUESTS`, `PUBLIC_REQUEST_FLOW`, `REQUESTS_CHANNEL_ID`
+  - `SHOW_QUOTA_IN_NOTIFICATIONS`
   - `BOT_STATUS_TEXT`, `BOT_STATUS_TYPE`, `BOT_STATUS_URL`
 - Environment-defined Radarr/Sonarr connections are upserted at startup with
   stable ids: `env-radarr`, `env-radarr-4k`, `env-sonarr`, `env-sonarr-4k`.
@@ -246,6 +255,7 @@ Some settings are env-first, others dashboard-first. Preserve this when editing.
   - `ENABLE_ANIME_COMMAND=false` in this fork
   - `INVITE_ADMINS_ONLY=true`
   - `ALLOW_ALL_SEASONS=true`, `DISPLAY_TIMEZONE=UTC`
+  - `SHOW_QUOTA_IN_NOTIFICATIONS=false`
   - `BOT_STATUS_TYPE=watching`
 
 ## Commands / permissions

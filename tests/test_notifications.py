@@ -129,6 +129,7 @@ class FakeBot:
         notify_declined=True,
         notify_issue_resolved=True,
         track_external=True,
+        show_quota_in_notifications=False,
     ):
         self.store = store
         self.seerr = seerr
@@ -138,6 +139,7 @@ class FakeBot:
             notify_on_declined=notify_declined,
             notify_on_issue_resolved=notify_issue_resolved,
             track_external_requests=track_external,
+            show_quota_in_notifications=show_quota_in_notifications,
         )
         self.arr = FakeArr()
         self.sent = []
@@ -180,14 +182,35 @@ async def test_notifies_on_available(store):
     assert bot.sent == [(42, "✅ Now available")]
     assert await store.pending_tracked() == []  # finalised
 
-    # Richer DM: one card with cover art as a thumbnail, plus a remaining-quota
-    # reminder.
+    # Richer DM: one card with cover art as a thumbnail. Quota is hidden by
+    # default unless the admin opts in.
     body = bot.embeds[0]
     assert body.thumbnail.url == "https://image.tmdb.org/t/p/w500/603.jpg"
     assert body.image.url is None
     assert body.description.startswith(
         "**[The Matrix](https://www.themoviedb.org/movie/603)**"
     )
+    quota_fields = [f for f in body.fields if "quota" in f.name.lower()]
+    assert quota_fields == []
+
+
+@pytest.mark.asyncio
+async def test_shows_quota_in_dm_when_enabled(store):
+    await _track(store)
+    await store.save("42", 7, "neo", "neo@example.com")
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_PENDING,
+        media_status=STATUS_AVAILABLE,
+        media_type="movie",
+        tmdb_id=603,
+    )
+    bot = FakeBot(store, FakeSeerr(info), show_quota_in_notifications=True)
+    svc = NotificationService(bot)
+
+    await svc._poll()
+
+    body = bot.embeds[0]
     quota_fields = [f for f in body.fields if "quota" in f.name.lower()]
     assert quota_fields and "3" in quota_fields[0].value
 

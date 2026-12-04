@@ -795,6 +795,8 @@ class WebDashboard:
             <label class="check"><input type="checkbox" name="require_linking" {_checked(rt.require_linking)}> Require Plex linking before first request</label>
             <label class="check"><input type="checkbox" name="notify_on_available" {_checked(rt.notify_on_available)}> DM users when media becomes available</label>
             <label class="check"><input type="checkbox" name="notify_on_declined" {_checked(rt.notify_on_declined)}> DM users when a request is declined</label>
+            <label class="check"><input type="checkbox" name="show_quota_in_notifications" {_checked(rt.show_quota_in_notifications)}> Show users their remaining request quota in notifications<br>
+              <span class="muted small">Hidden by default. When enabled, request confirmations and availability/decline DMs include the remaining movie or TV quota. The /quota command always shows it.</span></label>
             <label class="check"><input type="checkbox" name="notify_on_issue_resolved" {_checked(rt.notify_on_issue_resolved)}> DM users when their reported issue is resolved</label>
             <label class="check"><input type="checkbox" name="track_external_requests" {_checked(rt.track_external_requests)}> Also DM for requests made in the Seerr web UI<br>
               <span class="muted small">Covers requests users make outside the bot. Only users who have linked their account (made at least one request through the bot) can be matched to a Discord account.</span></label>
@@ -815,7 +817,7 @@ class WebDashboard:
             </label>
             <button type="submit">Save settings</button>
           </form>
-          <p class="muted small">These apply immediately. The timezone, “All seasons”, web-UI tracking and public-request settings are persisted. Environment variables (<code>ALLOW_ALL_SEASONS</code>, <code>DISPLAY_TIMEZONE</code>, <code>PUBLIC_REQUESTS</code>, <code>PUBLIC_REQUEST_FLOW</code>, <code>REQUESTS_CHANNEL_ID</code>) override the saved values.</p>
+          <p class="muted small">These apply immediately. The timezone, “All seasons”, web-UI tracking, quota visibility and public-request settings are persisted. Environment variables (<code>ALLOW_ALL_SEASONS</code>, <code>DISPLAY_TIMEZONE</code>, <code>SHOW_QUOTA_IN_NOTIFICATIONS</code>, <code>PUBLIC_REQUESTS</code>, <code>PUBLIC_REQUEST_FLOW</code>, <code>REQUESTS_CHANNEL_ID</code>) override the saved values.</p>
         </div>"""
 
         # Grouped into tabs so the page reads as sections rather than one long
@@ -1884,6 +1886,12 @@ class WebDashboard:
         rt.notify_on_available = "notify_on_available" in data
         rt.notify_on_declined = "notify_on_declined" in data
         rt.notify_on_issue_resolved = "notify_on_issue_resolved" in data
+        if self.bot.config.show_quota_in_notifications is None:
+            rt.show_quota_in_notifications = "show_quota_in_notifications" in data
+            await self.bot.store.set_setting(
+                "show_quota_in_notifications",
+                "1" if rt.show_quota_in_notifications else "0",
+            )
         if self.bot.config.allow_all_seasons is None:
             rt.allow_all_seasons = "allow_all_seasons" in data
             await self.bot.store.set_setting(

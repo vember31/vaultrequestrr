@@ -123,6 +123,7 @@ class FakeBot:
             requests_channel_id=None,
             allow_all_seasons=None,
             display_timezone=None,
+            show_quota_in_notifications=None,
             invite_admins_only=None,
             plex_token=None,
             plex_machine_id=None,
@@ -147,6 +148,7 @@ class FakeBot:
             notify_on_declined=True,
             notify_on_issue_resolved=True,
             log_level="INFO",
+            show_quota_in_notifications=False,
             display_timezone="UTC",
             allow_all_seasons=True,
             track_external_requests=True,
@@ -347,15 +349,26 @@ async def test_settings_toggle_updates_runtime(client):
     assert rt.track_external_requests is False
     assert await _store.get_setting("track_external_requests") == "0"
 
+    # Quota visibility unchecked => hidden (the default), and persisted.
+    assert rt.show_quota_in_notifications is False
+    assert await _store.get_setting("show_quota_in_notifications") == "0"
+
     await cli.post(
         "/settings",
-        data={"allow_all_seasons": "on", "track_external_requests": "on", "log_level": "DEBUG"},
+        data={
+            "allow_all_seasons": "on",
+            "track_external_requests": "on",
+            "show_quota_in_notifications": "on",
+            "log_level": "DEBUG",
+        },
         allow_redirects=False,
     )
     assert rt.allow_all_seasons is True
     assert await _store.get_setting("allow_all_seasons") == "1"
     assert rt.track_external_requests is True
     assert await _store.get_setting("track_external_requests") == "1"
+    assert rt.show_quota_in_notifications is True
+    assert await _store.get_setting("show_quota_in_notifications") == "1"
 
 
 @pytest.mark.asyncio

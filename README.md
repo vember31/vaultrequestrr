@@ -40,6 +40,10 @@ setup guides, the full configuration reference, feature deep-dives, and troubles
 - **Optional unauthenticated dashboard.** `WEB_AUTH_DISABLED=true` starts the
   dashboard with no login gate. Only use it behind an authenticating proxy/SSO
   or on a trusted network.
+- **Quota visibility is opt-in.** Remaining quota is hidden from request
+  confirmations and availability/decline DMs by default. Set
+  `SHOW_QUOTA_IN_NOTIFICATIONS=true` (or enable it in Settings → General) to
+  include it; `/quota` always shows the user's own quota.
 
 ## Why this exists
 
