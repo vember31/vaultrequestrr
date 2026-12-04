@@ -44,6 +44,7 @@ def request_status_display(
     *,
     available: bool = False,
     downloading: bool = False,
+    download_finished: bool = False,
     download_percent: int | None = None,
     download_eta: datetime | None = None,
 ) -> tuple[str, discord.Color]:
@@ -51,8 +52,9 @@ def request_status_display(
 
     Approval is deliberately not a visible state: a request stays "Pending"
     until Seerr reports an active download queue item, then "Downloading", then
-    "Now available". The only exception is a declined request, which can never
-    progress.
+    "Download complete, pending import to Plex" while Seerr/Plex catches up,
+    then "Now available". The only exception is a declined request, which can
+    never progress.
     """
     if request_status == REQUEST_DECLINED:
         return "🚫 Not available", discord.Color.red()
@@ -77,6 +79,11 @@ def request_status_display(
             details.append(f"ETA <t:{int(eta.timestamp())}:t>")
         suffix = f" — {' · '.join(details)}" if details else ""
         return f"📥 Downloading{suffix}", discord.Color.blurple()
+    if download_finished:
+        return (
+            "📦 Download complete — pending import to Plex",
+            discord.Color.teal(),
+        )
     return "⏳ Pending", discord.Color.gold()
 
 
@@ -147,6 +154,7 @@ async def sync_request_status(
     media_status: int | None,
     available: bool = False,
     downloading: bool = False,
+    download_finished: bool = False,
     download_percent: int | None = None,
     download_eta: datetime | None = None,
     skip_message_id: int | None = None,
@@ -167,6 +175,7 @@ async def sync_request_status(
         media_status,
         available=available,
         downloading=downloading,
+        download_finished=download_finished,
         download_percent=download_percent,
         download_eta=download_eta,
     )

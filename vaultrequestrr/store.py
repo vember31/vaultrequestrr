@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS tracked_requests (
     seasons             TEXT,
     request_status      INTEGER,
     media_status        INTEGER,
+    download_state      TEXT,
     notified_available  INTEGER NOT NULL DEFAULT 0,
     notified_declined   INTEGER NOT NULL DEFAULT 0,
     created_at          TEXT NOT NULL,
@@ -121,6 +122,9 @@ _MIGRATIONS = {
         # Where the request came from: 'bot' (submitted via Discord) or
         # 'seerr' (made in the Seerr web UI and adopted by the notifier).
         "source": "TEXT NOT NULL DEFAULT 'bot'",
+        # 'downloading' while a queue item is active, 'finished' after the
+        # queue item disappears but before Seerr/Plex reports availability.
+        "download_state": "TEXT",
     },
 }
 
@@ -159,6 +163,7 @@ class TrackedRequest:
     created_at: str
     updated_at: str | None
     source: str = "bot"  # 'bot' or 'seerr' (adopted web-UI request)
+    download_state: str | None = None  # 'downloading' | 'finished' | None
 
 
 @dataclass(frozen=True)
@@ -640,6 +645,7 @@ class LinkStore:
         *,
         request_status: int | None = None,
         media_status: int | None = None,
+        download_state: str | None = None,
         notified_available: bool | None = None,
         notified_declined: bool | None = None,
     ) -> None:
@@ -651,6 +657,9 @@ class LinkStore:
         if media_status is not None:
             sets.append("media_status = ?")
             params.append(media_status)
+        if download_state is not None:
+            sets.append("download_state = ?")
+            params.append(download_state)
         if notified_available is not None:
             sets.append("notified_available = ?")
             params.append(1 if notified_available else 0)
@@ -1143,6 +1152,9 @@ def _row_to_tracked(row: Any) -> TrackedRequest:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         source=(row["source"] if "source" in keys else None) or "bot",
+        download_state=(
+            row["download_state"] if "download_state" in keys else None
+        ),
     )
 
 

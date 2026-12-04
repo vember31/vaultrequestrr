@@ -1939,10 +1939,13 @@ def _season_emoji_text(season: SeasonInfo) -> tuple[str | None, str | None]:
 
 def _tracked_status_line(tracked) -> str:  # type: ignore[no-untyped-def]
     """Content lifecycle status for one of a user's tracked requests."""
+    state = getattr(tracked, "download_state", None)
     return request_status_display(
         tracked.request_status,
         tracked.media_status,
         available=tracked.notified_available,
+        downloading=state == "downloading",
+        download_finished=state == "finished",
     )[0]
 
 

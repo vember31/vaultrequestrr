@@ -496,6 +496,7 @@ def _tracked(**kw):
         seasons=None, request_status=None, media_status=None,
         notified_available=False, notified_declined=False,
         created_at="2026-06-18T00:00:00Z", updated_at=None,
+        download_state=None,
     )
     base.update(kw)
     return SimpleNamespace(**base)
@@ -505,6 +506,18 @@ def test_my_requests_embed_renders_statuses():
     rows = [
         _tracked(request_id=1, title="Avail", media_status=STATUS_AVAILABLE),
         _tracked(request_id=2, title="Waiting", media_status=STATUS_PROCESSING),
+        _tracked(
+            request_id=6,
+            title="Working",
+            media_status=STATUS_PROCESSING,
+            download_state="downloading",
+        ),
+        _tracked(
+            request_id=7,
+            title="Finished",
+            media_status=STATUS_PROCESSING,
+            download_state="finished",
+        ),
         _tracked(request_id=3, title="Nope", request_status=REQUEST_DECLINED),
         _tracked(request_id=4, title="Show", media_type="tv", seasons="all"),
         _tracked(
@@ -518,6 +531,8 @@ def test_my_requests_embed_renders_statuses():
     ]
     desc = _my_requests_embed(rows).description
     assert "✅ Now available" in desc and "Avail" in desc
+    assert "📥 Downloading" in desc
+    assert "📦 Download complete — pending import to Plex" in desc
     assert "🚫 Not available" in desc
     assert "[Show](https://www.themoviedb.org/tv/1)" in desc
     assert "[All seasons](https://www.themoviedb.org/tv/1)" in desc

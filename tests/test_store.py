@@ -101,6 +101,18 @@ async def test_tracked_request_recipients(store):
 
 
 @pytest.mark.asyncio
+async def test_tracked_download_state_roundtrip(store):
+    await store.add_tracked_request(1, "42", "movie", 603, "The Matrix", None)
+    assert (await store.get_tracked(1)).download_state is None
+
+    await store.mark_tracked(1, download_state="downloading")
+    assert (await store.get_tracked(1)).download_state == "downloading"
+
+    await store.mark_tracked(1, download_state="finished")
+    assert (await store.get_tracked(1)).download_state == "finished"
+
+
+@pytest.mark.asyncio
 async def test_request_subscribers_and_myrequests(store):
     await store.add_tracked_request(1, "42", "movie", 603, "The Matrix", None)
     assert await store.add_request_subscriber(1, "43") is True
@@ -416,6 +428,42 @@ async def test_migration_adds_source_column_to_old_db(tmp_path):
         assert (await s.get_tracked(9)).source == "bot"  # legacy rows read as bot
         await s.add_tracked_request(10, "42", "movie", 603, "X", None, source="seerr")
         assert (await s.get_tracked(10)).source == "seerr"
+    finally:
+        await s.close()
+
+
+@pytest.mark.asyncio
+async def test_download_state_column_added_on_migration(tmp_path):
+    """A DB created before download_state shipped gets it on connect."""
+    import aiosqlite
+
+    path = str(tmp_path / "old-downloads.sqlite3")
+    async with aiosqlite.connect(path) as db:
+        await db.execute(
+            """
+            CREATE TABLE tracked_requests (
+                request_id INTEGER PRIMARY KEY, discord_id TEXT NOT NULL,
+                media_type TEXT NOT NULL, tmdb_id INTEGER, title TEXT,
+                seasons TEXT, request_status INTEGER, media_status INTEGER,
+                notified_available INTEGER NOT NULL DEFAULT 0,
+                notified_declined INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT,
+                source TEXT NOT NULL DEFAULT 'bot'
+            )
+            """
+        )
+        await db.execute(
+            "INSERT INTO tracked_requests (request_id, discord_id, media_type, created_at) "
+            "VALUES (9, '42', 'movie', 't')"
+        )
+        await db.commit()
+
+    s = LinkStore(path)
+    await s.connect()
+    try:
+        assert (await s.get_tracked(9)).download_state is None
+        await s.mark_tracked(9, download_state="finished")
+        assert (await s.get_tracked(9)).download_state == "finished"
     finally:
         await s.close()
 
