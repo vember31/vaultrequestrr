@@ -374,6 +374,12 @@ class VaultRequestrr(commands.Bot):
         if track_external is not None:
             self.runtime.track_external_requests = track_external != "0"
 
+        # Restore the quota-visibility toggle (hidden unless the admin opts in).
+        if self.config.show_quota_in_notifications is None:
+            show_quota = await self.store.get_setting("show_quota_in_notifications")
+            if show_quota is not None:
+                self.runtime.show_quota_in_notifications = show_quota != "0"
+
         # Plex connection: env credentials win when provided; otherwise use
         # the dashboard-stored connection.
         plex_token = await self.plex_token()

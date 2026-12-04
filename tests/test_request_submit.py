@@ -249,6 +249,32 @@ async def test_submit_confirmation_uses_rich_metadata():
 
 
 @pytest.mark.asyncio
+async def test_submit_confirmation_hides_quota_by_default():
+    seerr = FakeSeerr(quota=_quota(3))
+    cog = _cog(seerr, FakeStore())
+    inter = FakeInteraction()
+
+    await cog._submit(inter, "movie", _result(), None, user_id=7)
+
+    body = inter.edits[-1]["embeds"][-1]
+    assert not [f for f in body.fields if "quota" in f.name.lower()]
+
+
+@pytest.mark.asyncio
+async def test_submit_confirmation_shows_quota_when_enabled():
+    seerr = FakeSeerr(quota=_quota(3))
+    cog = _cog(seerr, FakeStore())
+    cog.bot.runtime = SimpleNamespace(show_quota_in_notifications=True)
+    inter = FakeInteraction()
+
+    await cog._submit(inter, "movie", _result(), None, user_id=7)
+
+    body = inter.edits[-1]["embeds"][-1]
+    quota_fields = [f for f in body.fields if "quota" in f.name.lower()]
+    assert quota_fields and "3" in quota_fields[0].value
+
+
+@pytest.mark.asyncio
 async def test_submit_pending_notifies_admins():
     seerr = FakeSeerr(quota=_quota(3), created_status=1)  # REQUEST_PENDING
     notif = FakeNotifications()

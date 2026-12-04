@@ -17,6 +17,9 @@ class RuntimeSettings:
     notify_on_declined: bool
     notify_on_issue_resolved: bool
     log_level: str
+    # Show the user's remaining Seerr quota in request confirmations and
+    # availability/decline DMs (persisted, off by default).
+    show_quota_in_notifications: bool = False
     display_timezone: str = "UTC"
     # Whether the TV season picker offers "All seasons" and multi-select
     # (persisted; servers with strict season quotas can force one season per
@@ -45,6 +48,11 @@ class RuntimeSettings:
             notify_on_declined=config.notify_on_declined,
             notify_on_issue_resolved=config.notify_on_issue_resolved,
             log_level=config.log_level,
+            show_quota_in_notifications=(
+                config.show_quota_in_notifications
+                if config.show_quota_in_notifications is not None
+                else False
+            ),
             display_timezone=config.display_timezone or "UTC",
             allow_all_seasons=(
                 config.allow_all_seasons
