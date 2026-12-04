@@ -270,6 +270,38 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
 
 
 @pytest.mark.asyncio
+async def test_poll_shows_download_finished_before_seerr_becomes_available(store):
+    await _track(store)
+    await store.mark_tracked(
+        10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING,
+        download_state="downloading",
+    )
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,  # Plex/Seerr haven't caught up yet
+        media_type="movie",
+        tmdb_id=603,
+        downloading=False,
+        download_finished=False,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.blurple())
+    body.add_field(name="Status", value="📥 Downloading", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+
+    await NotificationService(bot)._poll()
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert status.value == "📦 Download complete — pending import to Plex"
+    assert (await store.get_tracked(10)).download_state == "finished"
+
+
+@pytest.mark.asyncio
 async def test_poll_keeps_card_pending_until_download_starts(store):
     await _track(store)
     info = RequestInfo(
@@ -313,7 +345,7 @@ async def test_active_requests_use_pending_then_downloading_cadence(store):
         10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING
     )
     assert await svc._target_interval() == 30
-    svc._downloading.add(10)
+    await store.mark_tracked(10, download_state="downloading")
     assert await svc._target_interval() == 10
 
     # Finalised: relax to the configured backstop.
@@ -338,6 +370,7 @@ async def test_check_one_detects_only_an_active_download(store):
 
     await svc._check_one(await store.get_tracked(10))
     assert await svc._target_interval() == 30
+    assert (await store.get_tracked(10)).download_state is None
 
     info = RequestInfo(
         id=10,
@@ -351,6 +384,20 @@ async def test_check_one_detects_only_an_active_download(store):
     bot.seerr.info = info
     await svc._check_one(await store.get_tracked(10))
     assert await svc._target_interval() == 10
+    assert (await store.get_tracked(10)).download_state == "downloading"
+
+    # Queue item disappeared after downloading; Seerr hasn't flipped the media
+    # to AVAILABLE yet, so the card should say the download finished.
+    bot.seerr.info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+    )
+    await svc._check_one(await store.get_tracked(10))
+    assert (await store.get_tracked(10)).download_state == "finished"
+    assert await svc._target_interval() == 30
 
 
 @pytest.mark.asyncio

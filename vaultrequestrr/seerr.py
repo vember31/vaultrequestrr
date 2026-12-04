@@ -232,6 +232,9 @@ class RequestInfo:
     # started transferring. media_status alone is not enough: Seerr marks a
     # title PROCESSING as soon as it is monitored, before anything is grabbed.
     downloading: bool = False
+    # True while the queue says the transfer is complete/importing, or after
+    # 100% has been downloaded but Seerr/Plex hasn't marked it available yet.
+    download_finished: bool = False
 
 
 @dataclass(frozen=True)
@@ -886,9 +889,12 @@ class SeerrClient:
     async def get_request(self, request_id: int) -> RequestInfo:
         data = await self._get(f"request/{request_id}")
         media = data.get("media") or {}
-        download_percent, download_eta, downloading = _download_progress(
-            media, bool(data.get("is4k"))
-        )
+        (
+            download_percent,
+            download_eta,
+            downloading,
+            download_finished,
+        ) = _download_progress(media, bool(data.get("is4k")))
         season_status = {
             s.get("seasonNumber"): s.get("status")
             for s in (media.get("seasons") or [])
@@ -910,6 +916,7 @@ class SeerrClient:
             download_percent=download_percent,
             download_eta=download_eta,
             downloading=downloading,
+            download_finished=download_finished,
         )
 
     async def approve_request(self, request_id: int) -> None:
@@ -1175,20 +1182,20 @@ def _eta_from_time_left(value: str | None) -> datetime | None:
 
 def _download_progress(
     media: dict[str, Any], is_4k: bool
-) -> tuple[int | None, datetime | None, bool]:
+) -> tuple[int | None, datetime | None, bool, bool]:
     """Aggregate Seerr's per-queue-item downloadStatus into percent + latest ETA.
 
     A season pack shows up once per episode with the same downloadId, so items
     are de-duplicated before summing. If any size is still unknown the percent
     is omitted rather than guessing.
 
-    ``downloading`` is only true when an item has actually started transferring:
-    Radarr/Sonarr report ``status="downloading"`` or some bytes are already
-    present. A merely queued item (sizeLeft == size) stays Pending.
+    ``downloading`` is true when an item is actively transferring;
+    ``download_finished`` is true once the queue reports completed/importing or
+    all bytes are present. A merely queued item (sizeLeft == size) is neither.
     """
     raw = media.get("downloadStatus4k" if is_4k else "downloadStatus") or []
     if not isinstance(raw, list):
-        return None, None, False
+        return None, None, False, False
 
     items: dict[object, dict[str, Any]] = {}
     for index, item in enumerate(raw):
@@ -1201,6 +1208,13 @@ def _download_progress(
     sizes_ok = True
     etas: list[datetime] = []
     downloading = False
+    finished = False
+    finished_statuses = {
+        "completed",
+        "importing",
+        "importpending",
+        "importblocked",
+    }
     for item in items.values():
         size = left = 0
         try:
@@ -1210,7 +1224,10 @@ def _download_progress(
         except (TypeError, ValueError):
             sizes_ok = False
         status = str(item.get("status") or "").strip().lower()
-        if status == "downloading" or (size > 0 and left < size):
+        item_finished = status in finished_statuses or (size > 0 and left == 0)
+        if item_finished:
+            finished = True
+        elif status == "downloading" or (size > 0 and left < size):
             downloading = True
         eta = _parse_dt(item.get("estimatedCompletionTime"))
         if eta is None:
@@ -1226,7 +1243,7 @@ def _download_progress(
         left = sum(left for _size, left in sizes)
         percent = max(0, min(100, round((total - left) / total * 100)))
 
-    return percent, (max(etas) if etas else None), downloading
+    return percent, (max(etas) if etas else None), downloading, finished
 
 
 def _to_quota(raw: dict[str, Any]) -> QuotaStatus:

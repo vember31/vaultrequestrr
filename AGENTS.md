@@ -56,6 +56,12 @@ and quality-of-life features listed below.
    - "Downloading" is only shown when an item has actually started (Seerr
      reports `status=downloading`, or bytes have moved). A title that is merely
      monitored/PROCESSING — or queued at 0% — stays "Pending" until then.
+   - When the queue item reports `completed`/importing, or disappears after an
+     active download while Seerr still says PROCESSING, the card shows
+     "📦 Download complete — pending import to Plex". Seerr has no first-class
+     "imported, awaiting Plex scan" state; the bot persists `download_state`
+     ('downloading'/'finished') on `tracked_requests` so the state survives a
+     restart and `/myrequests` can show it too.
    - The poller is adaptive: requests waiting for approval (or approved but
      not downloading) are checked every 30s, downloads every 10s, and once
      nothing is in flight it relaxes to `POLL_INTERVAL_SECONDS` (polling-only

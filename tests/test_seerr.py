@@ -593,6 +593,7 @@ async def test_get_request_parses_download_percent_and_eta():
     assert info.download_percent == 75
     assert info.download_eta == datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
     assert info.downloading is True
+    assert info.download_finished is False
 
 
 @pytest.mark.asyncio
@@ -629,6 +630,7 @@ async def test_get_request_uses_4k_download_status_and_skips_unknown_sizes():
     assert info.download_percent is None  # unknown size => no guessed percentage
     assert info.download_eta is not None  # timeLeft fallback still gives an ETA
     assert info.downloading is False  # 0 bytes and no "downloading" status
+    assert info.download_finished is False
 
 
 @pytest.mark.asyncio
@@ -663,6 +665,42 @@ async def test_get_request_keeps_queued_item_not_downloading():
 
     assert info.download_percent == 0
     assert info.downloading is False
+    assert info.download_finished is False
+
+
+@pytest.mark.asyncio
+async def test_get_request_marks_completed_queue_item_as_finished():
+    payload = {
+        "id": 10,
+        "status": 2,
+        "is4k": False,
+        "media": {
+            "status": 3,
+            "mediaType": "movie",
+            "tmdbId": 603,
+            "downloadStatus": [
+                {
+                    "downloadId": "done",
+                    "status": "completed",
+                    "size": 1000,
+                    "sizeLeft": 0,
+                }
+            ],
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = make_client(handler)
+    try:
+        info = await client.get_request(10)
+    finally:
+        await client.aclose()
+
+    assert info.download_percent == 100
+    assert info.downloading is False
+    assert info.download_finished is True
 
 
 # -- get_quota -------------------------------------------------------------

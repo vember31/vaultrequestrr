@@ -111,6 +111,14 @@ def test_active_queue_item_shows_downloading():
     assert value == "📥 Downloading"
 
 
+def test_finished_download_waits_for_plex():
+    value, color = request_status_display(
+        REQUEST_APPROVED, STATUS_PROCESSING, download_finished=True
+    )
+    assert value == "📦 Download complete — pending import to Plex"
+    assert color == discord.Color.teal()
+
+
 def test_landed_partial_season_request_shows_now_available():
     value, _color = request_status_display(
         REQUEST_APPROVED, STATUS_PARTIALLY_AVAILABLE, available=True
