@@ -31,6 +31,11 @@ setup guides, the full configuration reference, feature deep-dives, and troubles
   or to the channel where the command was used.
 - **PostgreSQL storage.** Set `DATABASE_URL=postgresql://...` to run without a
   PVC. SQLite remains the default when `DATABASE_URL` is blank.
+- **Live qBittorrent download progress.** Optionally set `QBITTORRENT_URL`,
+  `QBITTORRENT_USERNAME` and `QBITTORRENT_PASSWORD` (or use Dashboard →
+  Settings → Services) to read percentage/ETA directly from qBittorrent every
+  10 seconds instead of waiting for Seerr's once-a-minute queue snapshot.
+  Seerr still supplies approval and availability status.
 - **Env vars for previously dashboard-only settings.** Plex, issue notification,
   Radarr/Sonarr, time zone, “All seasons”, and the new public-request settings
   can all be defined from environment variables.
@@ -81,8 +86,12 @@ user.
   auto-approved). Confirmation/announcement cards show the content lifecycle:
   Pending → Downloading (with percentage and a Discord-local ETA) → Download
   complete, pending import to Plex → Now available. Downloading starts only
-  once Seerr reports an active queue item, not as soon as the title is
-  monitored. The poller adapts to 30s while waiting and 10s while downloading.
+  once an actual queue item is moving, not as soon as the title is monitored.
+  The poller adapts to 30s while waiting and 10s while downloading.
+- **Live qBittorrent progress (optional)** — with `QBITTORRENT_URL` configured,
+  the Downloading percentage/ETA is read straight from qBittorrent every 10s
+  instead of Seerr's once-a-minute snapshot, while Seerr remains the source of
+  approval and availability status. Configure it from the dashboard or env.
 - **Admin bulk linking** — import links from Discord IDs already stored in
   Seerr's notification settings, so users don't have to self-link first
 - **Notify me for existing requests** — if a movie or season is already
@@ -171,6 +180,7 @@ the dashboard.
 cp .env.example .env
 # edit .env: DISCORD_TOKEN, SEERR_URL, SEERR_API_KEY
 # optional: SEERR_PUBLIC_URL=https://requests.example.com for user-facing links
+# optional: QBITTORRENT_URL/USERNAME/PASSWORD for live 10s download progress
 # set DISCORD_GUILD_ID for instant slash-command registration
 docker compose up -d --build
 ```

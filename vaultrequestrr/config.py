@@ -36,6 +36,11 @@ class Config:
     # API calls still use seerr_url. Blank means "same as seerr_url".
     seerr_public_url: str | None
     seerr_api_key: str
+    # Optional qBittorrent Web API connection used for live download progress.
+    # Env values win over the dashboard when QBITTORRENT_URL is set.
+    qbittorrent_url: str | None
+    qbittorrent_username: str | None
+    qbittorrent_password: str | None
     require_linking: bool
     default_seerr_user_id: int | None
     database_path: str
@@ -160,6 +165,12 @@ class Config:
             seerr_url=seerr_url,
             seerr_public_url=seerr_public_url,
             seerr_api_key=seerr_api_key,
+            qbittorrent_url=(
+                (_optional_str(os.getenv("QBITTORRENT_URL")) or "").rstrip("/")
+                or None
+            ),
+            qbittorrent_username=_optional_str(os.getenv("QBITTORRENT_USERNAME")),
+            qbittorrent_password=_optional_str(os.getenv("QBITTORRENT_PASSWORD")),
             require_linking=_bool(os.getenv("REQUIRE_LINKING"), default=True),
             default_seerr_user_id=_optional_int(os.getenv("DEFAULT_SEERR_USER_ID")),
             database_path=os.getenv("DATABASE_PATH", "data/vaultrequestrr.sqlite3").strip(),

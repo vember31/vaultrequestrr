@@ -51,8 +51,21 @@ and quality-of-life features listed below.
      `downloadStatus4k` on `GET /request/{id}`. Items are de-duplicated by
      `downloadId` (season packs appear once per episode); if any size is
      unknown the percentage is omitted rather than guessed. Seerr's own
-     Download Sync job refreshes that snapshot once a minute, so the card can
-     only change at that cadence even though the bot may poll every 10s.
+     Download Sync job refreshes that snapshot once a minute, so without a
+     qBittorrent connection the card can only change at that cadence even
+     though the bot may poll every 10s.
+   - **Optional live qBittorrent progress.** When `QBITTORRENT_URL` (plus
+     username/password) is set via env or Dashboard → Settings → Services, the
+     bot uses Seerr's `downloadId` values as torrent hashes and queries
+     qBittorrent's `torrents/info?hashes=…` every 10s for live
+     percent/ETA/state. Seerr is still the source of approval/availability
+     status; while a qBittorrent client is configured its request status is
+     cached and refreshed at most every 30s, and webhook checks bypass that
+     cache. The first appearance of a download still depends on Seerr's
+     once-a-minute snapshot, so progress can lag up to ~1 minute at grab time
+     and is live afterwards. If qBittorrent is unreachable, returns no matching
+     hashes, or a request has no `downloadId`, progress falls back to Seerr's
+     snapshot.
    - "Downloading" is only shown when an item has actually started (Seerr
      reports `status=downloading`, or bytes have moved). A title that is merely
      monitored/PROCESSING — or queued at 0% — stays "Pending" until then.
@@ -154,6 +167,8 @@ and quality-of-life features listed below.
   announcement messages and syncs Pending/Downloading/Now available status.
 - `vaultrequestrr/presentation.py` — shared TMDB title/season links plus rating
   and runtime formatting for Discord cards and the dashboard.
+- `vaultrequestrr/qbittorrent.py` — optional qBittorrent Web API v2 client and
+  torrent-progress aggregation for live 10s download updates.
 - `vaultrequestrr/store.py` — SQLite/PostgreSQL abstraction and all persistence.
 - `vaultrequestrr/seerr.py` — Seerr API client (requests, media refs, users,
   notification settings, issues, quotas).
@@ -240,6 +255,8 @@ Some settings are env-first, others dashboard-first. Preserve this when editing.
   - `PUBLIC_REQUESTS`, `PUBLIC_REQUEST_FLOW`, `REQUESTS_CHANNEL_ID`
   - `SHOW_QUOTA_IN_NOTIFICATIONS`
   - `BOT_STATUS_TEXT`, `BOT_STATUS_TYPE`, `BOT_STATUS_URL`
+  - `QBITTORRENT_URL`, `QBITTORRENT_USERNAME`, `QBITTORRENT_PASSWORD` when
+    `QBITTORRENT_URL` is set (the dashboard fields are the fallback)
 - Environment-defined Radarr/Sonarr connections are upserted at startup with
   stable ids: `env-radarr`, `env-radarr-4k`, `env-sonarr`, `env-sonarr-4k`.
   Dashboard-added instances are preserved.
@@ -278,7 +295,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `310 passed, 1 skipped`.
+- Local baseline: `341 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 
@@ -298,6 +315,7 @@ Useful test areas:
 
 - `tests/test_store.py` — SQLite/PostgreSQL store behavior.
 - `tests/test_seerr.py` — API client, `X-API-User`, media request refs.
+- `tests/test_qbittorrent.py` — qBittorrent auth, torrent lookup, progress aggregation.
 - `tests/test_linking.py` — self-service and bulk import.
 - `tests/test_notifications.py` — adoption, fan-out, subscriptions, polling.
 - `tests/test_views.py` — Request/Notify button state.
@@ -348,6 +366,10 @@ Useful test areas:
 - Public request flow exposes search results and season choices in the channel;
   this is intentional but may be undesirable on shared servers.
 - `WEB_AUTH_DISABLED` is dangerous without an external auth layer.
+- qBittorrent progress is keyed by Seerr's `downloadId`, which is a torrent
+  info hash for qBittorrent downloads. If Seerr doesn't expose one (or the
+  torrent is already removed from qBittorrent), progress falls back to Seerr's
+  once-a-minute snapshot. Do not add fragile title/name matching as a fallback.
 - Use `bot.seerr_public_url` / `_seerr_url(bot)` for anything user-facing;
   `bot.seerr_url` is the internal API endpoint and may not be reachable by users.
 - Keep `AGENTS.md` and `.env.example` in sync when adding config.

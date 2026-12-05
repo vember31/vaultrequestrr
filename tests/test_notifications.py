@@ -5,6 +5,7 @@ import discord
 import pytest
 
 from vaultrequestrr.notifications import NotificationService
+from vaultrequestrr.qbittorrent import QBittorrentError
 from vaultrequestrr.seerr import (
     ISSUE_OPEN,
     ISSUE_RESOLVED,
@@ -58,11 +59,13 @@ class FakeSeerr:
         self.listed = listed or []  # PendingRequest rows for list_requests
         self.media_requests = []  # MediaRequestRef rows for get_media_requests
         self.status_updates = []
+        self.calls = 0
 
     async def get_media_requests(self, media_type, tmdb_id):
         return self.media_requests
 
     async def get_request(self, request_id):
+        self.calls += 1
         if self.exc:
             raise self.exc
         return self.info
@@ -98,6 +101,19 @@ class FakeArr:
     async def media_detail(self, media_type, tmdb_id, *, season=None, episode=None):
         self.calls.append((media_type, tmdb_id, season, episode))
         return {"queue": self.queue, "has_file": self.has_file}
+
+
+class FakeQBittorrent:
+    def __init__(self, torrents=None, *, exc=None):
+        self.torrents_data = list(torrents or [])
+        self.exc = exc
+        self.calls = []
+
+    async def torrents(self, hashes):
+        self.calls.append(tuple(hashes))
+        if self.exc:
+            raise self.exc
+        return self.torrents_data
 
 
 class FakeCardChannel:
@@ -142,6 +158,7 @@ class FakeBot:
             show_quota_in_notifications=show_quota_in_notifications,
         )
         self.arr = FakeArr()
+        self.qbittorrent = None
         self.sent = []
         self.embeds = []
         self.channels = {}
@@ -293,7 +310,139 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
 
 
 @pytest.mark.asyncio
-async def test_poll_shows_download_finished_before_seerr_becomes_available(store):
+async def test_qbittorrent_progress_overrides_stale_seerr_snapshot(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_ids=("abc123",),
+        downloading=False,  # Seerr's snapshot hasn't noticed the grab yet
+        download_percent=0,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    bot.qbittorrent = FakeQBittorrent(
+        [
+            {
+                "hash": "abc123",
+                "progress": 0.42,
+                "state": "downloading",
+                "size": 1000,
+                "amount_left": 580,
+                "eta": 120,
+            }
+        ]
+    )
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+    svc = NotificationService(bot)
+
+    await svc._poll()
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert "📥 Downloading" in status.value and "42%" in status.value
+    assert bot.qbittorrent.calls == [("abc123",)]
+    assert (await store.get_tracked(10)).download_state == "downloading"
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_finished_overrides_seerr_still_downloading(store):
+    await _track(store)
+    await store.mark_tracked(
+        10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING,
+        download_state="downloading",
+    )
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_ids=("abc123",),
+        downloading=True,
+        download_percent=90,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    bot.qbittorrent = FakeQBittorrent(
+        [{"hash": "abc123", "progress": 1.0, "state": "uploading",
+          "size": 1000, "amount_left": 0, "eta": 0}]
+    )
+    svc = NotificationService(bot)
+
+    await svc._check_one(await store.get_tracked(10))
+
+    assert (await store.get_tracked(10)).download_state == "finished"
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_failure_falls_back_to_seerr_progress(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_ids=("abc123",),
+        downloading=True,
+        download_percent=33,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    bot.qbittorrent = FakeQBittorrent(exc=QBittorrentError("connection refused"))
+    svc = NotificationService(bot)
+
+    await svc._check_one(await store.get_tracked(10))
+
+    assert (await store.get_tracked(10)).download_state == "downloading"
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_configured_refreshes_seerr_less_often(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        download_ids=("abc123",),
+        downloading=True,
+        download_percent=10,
+    )
+    seerr = FakeSeerr(info)
+    bot = FakeBot(store, seerr)
+    bot.qbittorrent = FakeQBittorrent(
+        [{"hash": "abc123", "progress": 0.2, "state": "downloading",
+          "size": 1000, "amount_left": 800, "eta": 60}]
+    )
+    svc = NotificationService(bot)
+
+    await svc._check_one(await store.get_tracked(10))
+    assert seerr.calls == 1
+
+    # Ten seconds later only qBittorrent is queried; Seerr's cached status is
+    # reused until SEERR_REFRESH_SECONDS elapses.
+    bot.qbittorrent.torrents_data = [
+        {"hash": "abc123", "progress": 0.3, "state": "downloading",
+         "size": 1000, "amount_left": 700, "eta": 50}
+    ]
+    await svc._check_one(await store.get_tracked(10))
+    assert seerr.calls == 1
+    assert len(bot.qbittorrent.calls) == 2
+
+    # Webhook-triggered checks bypass the cache for instant status updates.
+    await svc._check_one(await store.get_tracked(10), force=True)
+    assert seerr.calls == 2
+
+
+
     await _track(store)
     await store.mark_tracked(
         10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING,

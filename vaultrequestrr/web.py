@@ -22,6 +22,7 @@ from .linking import LinkStatus
 from .logbuffer import get_records
 from .plex import PlexAuth, PlexError
 from .presentation import rating_text, runtime_text, tmdb_season_url, tmdb_url
+from .qbittorrent import QBittorrentClient, QBittorrentError
 from .seerr import (
     ISSUE_OPEN,
     ISSUE_RESOLVED,
@@ -84,6 +85,7 @@ class WebDashboard:
                 web.post("/settings", self.settings_action),
                 web.post("/settings/status", self.status_action),
                 web.post("/settings/connection", self.connection_action),
+                web.post("/settings/qbittorrent", self.qbittorrent_action),
                 web.post("/settings/webhook", self.webhook_action),
                 web.post("/settings/admins", self.admins_action),
                 web.post("/settings/issues", self.issues_action),
@@ -760,6 +762,7 @@ class WebDashboard:
         issues_card = await self._issues_card()
         anime_card = await self._anime_card()
         arr_card = await self._arr_card()
+        qbittorrent_card = await self._qbittorrent_card()
         plex_card = await self._plex_card()
 
         seerr_card = f"""
@@ -826,7 +829,7 @@ class WebDashboard:
             ("general", "General", "settings", seerr_card + bot_card + status_card),
             ("approvals", "Approvals & Issues", "approvals", admins_card + issues_card),
             ("notifications", "Notifications", "mail", webhook_card),
-            ("services", "Services", "server", arr_card + anime_card),
+            ("services", "Services", "server", arr_card + qbittorrent_card + anime_card),
             ("plex", "Plex", "link", plex_card),
         ]
         subnav = "".join(
@@ -1163,6 +1166,65 @@ class WebDashboard:
             <label class="check"><input type="checkbox" name="is_default"> Default for this type</label>
             <button type="submit">Test &amp; add</button>
           </form>
+        </div>
+        """
+
+    async def _qbittorrent_card(self) -> str:
+        """Optional qBittorrent connection for live download progress."""
+        cfg = self.bot.config
+        env_managed = bool(cfg.qbittorrent_url)
+        if env_managed:
+            url = cfg.qbittorrent_url or ""
+            username = cfg.qbittorrent_username or ""
+            password_set = bool(cfg.qbittorrent_password)
+        else:
+            url = await self.bot.store.get_setting("qbittorrent_url") or ""
+            username = (
+                await self.bot.store.get_setting("qbittorrent_username") or ""
+            )
+            password_set = bool(
+                await self.bot.store.get_setting("qbittorrent_password")
+            )
+
+        placeholder = (
+            "•••••••• (unchanged — leave blank to keep)"
+            if password_set
+            else "qBittorrent password"
+        )
+        env_note = (
+            '<p class="muted small">This connection is defined by the '
+            "<code>QBITTORRENT_URL</code>, <code>QBITTORRENT_USERNAME</code> and "
+            "<code>QBITTORRENT_PASSWORD</code> environment variables, which take "
+            "precedence over these controls.</p>"
+            if env_managed
+            else ""
+        )
+        return f"""
+        <div class="card">
+          <h2>qBittorrent progress</h2>
+          <p class="muted small">Optional. When configured, request cards read the
+            live download percentage and ETA straight from qBittorrent every 10
+            seconds, instead of waiting for Seerr's once-a-minute queue snapshot.
+            Seerr still supplies approval and availability status; qBittorrent is
+            matched to each request by the torrent hash Seerr reports.</p>
+          <form method="post" action="/settings/qbittorrent">
+            <label class="field">qBittorrent URL
+              <input type="text" name="qbittorrent_url" value="{html.escape(url)}" placeholder="http://host:8080">
+            </label>
+            <label class="field">Username
+              <input type="text" name="qbittorrent_username" value="{html.escape(username)}" autocomplete="off">
+            </label>
+            <label class="field">Password
+              <input type="password" name="qbittorrent_password" placeholder="{html.escape(placeholder)}" autocomplete="off">
+            </label>
+            <label class="check"><input type="checkbox" name="clear"> Disable qBittorrent progress (clear the connection)</label>
+            <button type="submit">Test &amp; save</button>
+          </form>
+          {env_note}
+          <p class="muted small">Credentials are stored in the database and kept
+            across restarts. Leave the password blank to keep the saved one.
+            Clearing the URL (or ticking the box) falls back to Seerr-only
+            progress.</p>
         </div>
         """
 
@@ -1555,6 +1617,72 @@ class WebDashboard:
         await self.bot.apply_seerr_connection(url, effective_key)
         self.bot.apply_seerr_public_url(public_url or None)
         raise web.HTTPFound("/settings?msg=" + _q("Seerr connection saved."))
+
+    async def qbittorrent_action(self, request: web.Request) -> web.Response:
+        data = await request.post()
+
+        async def _clear() -> None:
+            for key in (
+                "qbittorrent_url",
+                "qbittorrent_username",
+                "qbittorrent_password",
+            ):
+                await self.bot.store.set_setting(key, "")
+            await self.bot.apply_effective_qbittorrent()
+
+        if data.get("clear"):
+            await _clear()
+            raise web.HTTPFound(
+                "/settings?msg=" + _q("qBittorrent progress disabled.")
+            )
+
+        url = str(data.get("qbittorrent_url", "")).strip().rstrip("/")
+        username = str(data.get("qbittorrent_username", "")).strip()
+        new_password = str(data.get("qbittorrent_password", "")).strip()
+        if not url:
+            await _clear()
+            raise web.HTTPFound(
+                "/settings?msg=" + _q("qBittorrent progress disabled.")
+            )
+        if not url.startswith(("http://", "https://")):
+            raise web.HTTPFound(
+                "/settings?msg="
+                + _q("qBittorrent URL must start with http:// or https://.")
+            )
+
+        # An explicit env connection wins, so validate the connection that
+        # will actually be used rather than the stored fallback.
+        if self.bot.config.qbittorrent_url:
+            probe_url = self.bot.config.qbittorrent_url
+            probe_username = self.bot.config.qbittorrent_username or ""
+            probe_password = self.bot.config.qbittorrent_password or ""
+        else:
+            stored_password = (
+                await self.bot.store.get_setting("qbittorrent_password") or ""
+            )
+            probe_url = url
+            probe_username = username
+            probe_password = new_password or stored_password
+
+        probe = QBittorrentClient(probe_url, probe_username, probe_password)
+        try:
+            await probe.login()
+            await probe.version()
+        except QBittorrentError as exc:
+            raise web.HTTPFound(
+                "/settings?msg=" + _q(f"Couldn't connect: {exc}")
+            )
+        finally:
+            await probe.aclose()
+
+        await self.bot.store.set_setting("qbittorrent_url", url)
+        await self.bot.store.set_setting("qbittorrent_username", username)
+        if new_password:
+            await self.bot.store.set_setting("qbittorrent_password", new_password)
+        await self.bot.apply_effective_qbittorrent()
+        raise web.HTTPFound(
+            "/settings?msg=" + _q("qBittorrent connection saved.")
+        )
 
     async def webhook_action(self, request: web.Request) -> web.Response:
         data = await request.post()

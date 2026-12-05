@@ -113,6 +113,9 @@ class FakeBot:
             seerr_url="http://seerr:5055",
             seerr_public_url=None,
             seerr_api_key="envkey",
+            qbittorrent_url=None,
+            qbittorrent_username=None,
+            qbittorrent_password=None,
             webhook_secret="hook-secret",
             admin_discord_ids=(),
             approvals_channel_id=None,
@@ -176,6 +179,32 @@ class FakeBot:
 
     def apply_seerr_public_url(self, url):
         self.public_applied = url
+
+    async def qbittorrent_settings(self):
+        if self.config.qbittorrent_url:
+            return (
+                self.config.qbittorrent_url,
+                self.config.qbittorrent_username or "",
+                self.config.qbittorrent_password or "",
+            )
+        url = await self.store.get_setting("qbittorrent_url")
+        if not url or not url.strip():
+            return None
+        return (
+            url.strip(),
+            await self.store.get_setting("qbittorrent_username") or "",
+            await self.store.get_setting("qbittorrent_password") or "",
+        )
+
+    async def apply_qbittorrent_connection(self, url, username, password):
+        self.qbittorrent_applied = (url, username, password)
+
+    async def apply_effective_qbittorrent(self):
+        settings = await self.qbittorrent_settings()
+        if settings is None:
+            await self.apply_qbittorrent_connection("", "", "")
+        else:
+            await self.apply_qbittorrent_connection(*settings)
 
     async def effective_webhook_secret(self):
         stored = await self.store.get_setting("webhook_secret")
@@ -580,6 +609,7 @@ async def test_settings_page_renders(client):
     assert page.status == 200
     assert "Seerr connection" in body and "Bot behaviour" in body
     assert "Radarr / Sonarr connections" in body  # editable arr manager
+    assert "qBittorrent progress" in body  # live download-progress source
     assert "http://seerr:5055" in body  # current URL pre-filled
     assert "Public Seerr URL" in body  # optional user-facing link base
     # Grouped into tabbed sections rather than one flat stack of cards.
@@ -716,6 +746,92 @@ async def test_connection_action_keeps_existing_key_when_blank(client, monkeypat
     # blank key field keeps the stored key, and that's what gets applied
     assert await store.get_setting("seerr_api_key") == "saved"
     assert dash.bot.applied == ("http://new:5055", "saved")
+
+
+class _FakeQbtProbe:
+    """Stand-in for QBittorrentClient used to validate a connection edit."""
+
+    ok = True
+    last = None
+
+    def __init__(self, url, username="", password="", **kwargs):
+        _FakeQbtProbe.last = (url, username, password)
+
+    async def login(self):
+        if not _FakeQbtProbe.ok:
+            from vaultrequestrr.qbittorrent import QBittorrentError
+
+            raise QBittorrentError("bad credentials")
+
+    async def version(self):
+        return "v5.0.0"
+
+    async def aclose(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_settings_save_and_apply(client, monkeypatch):
+    cli, store, dash = client
+    await cli.post("/login", data={"password": "secret"})
+    monkeypatch.setattr("vaultrequestrr.web.QBittorrentClient", _FakeQbtProbe)
+    _FakeQbtProbe.ok = True
+
+    resp = await cli.post(
+        "/settings/qbittorrent",
+        data={
+            "qbittorrent_url": "http://qbt:8080/",
+            "qbittorrent_username": "admin",
+            "qbittorrent_password": "secret",
+        },
+        allow_redirects=False,
+    )
+    assert resp.status == 302
+    assert await store.get_setting("qbittorrent_url") == "http://qbt:8080"
+    assert await store.get_setting("qbittorrent_username") == "admin"
+    assert await store.get_setting("qbittorrent_password") == "secret"
+    assert dash.bot.qbittorrent_applied == ("http://qbt:8080", "admin", "secret")
+    assert _FakeQbtProbe.last == ("http://qbt:8080", "admin", "secret")
+
+    page = await (await cli.get("/settings")).text()
+    assert "http://qbt:8080" in page and "admin" in page
+    assert 'name="qbittorrent_password" value="secret"' not in page
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_settings_reject_bad_connection(client, monkeypatch):
+    cli, store, dash = client
+    await cli.post("/login", data={"password": "secret"})
+    monkeypatch.setattr("vaultrequestrr.web.QBittorrentClient", _FakeQbtProbe)
+    _FakeQbtProbe.ok = False
+
+    resp = await cli.post(
+        "/settings/qbittorrent",
+        data={
+            "qbittorrent_url": "http://bad:8080",
+            "qbittorrent_username": "admin",
+            "qbittorrent_password": "nope",
+        },
+        allow_redirects=False,
+    )
+    assert resp.status == 302 and "connect" in resp.headers["Location"].lower()
+    assert await store.get_setting("qbittorrent_url") is None  # not persisted
+
+
+@pytest.mark.asyncio
+async def test_qbittorrent_settings_clear_disables_progress(client):
+    cli, store, dash = client
+    await cli.post("/login", data={"password": "secret"})
+    await store.set_setting("qbittorrent_url", "http://qbt:8080")
+    await store.set_setting("qbittorrent_username", "admin")
+    await store.set_setting("qbittorrent_password", "secret")
+
+    resp = await cli.post(
+        "/settings/qbittorrent", data={"clear": "on"}, allow_redirects=False
+    )
+    assert resp.status == 302
+    assert await store.get_setting("qbittorrent_url") == ""
+    assert dash.bot.qbittorrent_applied == ("", "", "")
 
 
 @pytest.mark.asyncio

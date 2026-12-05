@@ -228,6 +228,11 @@ class RequestInfo:
     # no active queue item is visible or the size is unknown.
     download_percent: int | None = None
     download_eta: datetime | None = None
+    # Queue-item ids (``downloadId``) from Seerr's snapshot. For torrent clients
+    # these are qBittorrent info hashes, letting the poller fetch live progress
+    # directly from qBittorrent instead of waiting for Seerr's once-a-minute
+    # refresh.
+    download_ids: tuple[str, ...] = ()
     # True only when Seerr has a Radarr/Sonarr queue item that has actually
     # started transferring. media_status alone is not enough: Seerr marks a
     # title PROCESSING as soon as it is monitored, before anything is grabbed.
@@ -915,6 +920,7 @@ class SeerrClient:
             ],
             download_percent=download_percent,
             download_eta=download_eta,
+            download_ids=_download_ids(media, bool(data.get("is4k"))),
             downloading=downloading,
             download_finished=download_finished,
         )
@@ -1178,6 +1184,28 @@ def _eta_from_time_left(value: str | None) -> datetime | None:
     return datetime.now(timezone.utc) + timedelta(
         days=days, hours=hours, minutes=minutes, seconds=seconds
     )
+
+
+def _download_ids(media: dict[str, Any], is_4k: bool) -> tuple[str, ...]:
+    """Queue-item ids from Seerr's snapshot, de-duplicated.
+
+    Season packs appear once per episode with the same id, and Seerr returns
+    the download client's id — a qBittorrent info hash for torrents.
+    """
+    raw = media.get("downloadStatus4k" if is_4k else "downloadStatus") or []
+    if not isinstance(raw, list):
+        return ()
+    ids: list[str] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        value = item.get("downloadId") or item.get("id")
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text not in ids:
+            ids.append(text)
+    return tuple(ids)
 
 
 def _download_progress(

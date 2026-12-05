@@ -12,6 +12,7 @@ from .config import Config
 from .linking import AccountLinker
 from .notifications import NotificationService
 from .plex import PlexClient
+from .qbittorrent import QBittorrentClient
 from .runtime import RuntimeSettings
 from .seerr import SeerrClient, SeerrError
 from .store import LinkStore
@@ -37,6 +38,9 @@ class VaultRequestrr(commands.Bot):
         self.notifications = NotificationService(self)
         self.web = WebDashboard(self)
         self.plex: PlexClient | None = None
+        # Optional live download-progress source. Seerr still supplies request
+        # status; qBittorrent supplies the 10s percentage/ETA updates.
+        self.qbittorrent: QBittorrentClient | None = None
 
     @property
     def seerr_url(self) -> str:
@@ -305,6 +309,47 @@ class VaultRequestrr(commands.Bot):
         except Exception:  # noqa: BLE001 - best effort closing the old client
             logger.debug("Failed to close previous Seerr client", exc_info=True)
 
+    async def qbittorrent_settings(self) -> tuple[str, str, str] | None:
+        """Effective qBittorrent connection: env when set, else the dashboard."""
+        if self.config.qbittorrent_url:
+            return (
+                self.config.qbittorrent_url,
+                self.config.qbittorrent_username or "",
+                self.config.qbittorrent_password or "",
+            )
+        url = await self.store.get_setting("qbittorrent_url")
+        if not url or not url.strip():
+            return None
+        return (
+            url.strip(),
+            await self.store.get_setting("qbittorrent_username") or "",
+            await self.store.get_setting("qbittorrent_password") or "",
+        )
+
+    async def apply_qbittorrent_connection(
+        self, url: str, username: str, password: str
+    ) -> None:
+        """Swap (or clear) the live qBittorrent progress client."""
+        old = self.qbittorrent
+        self.qbittorrent = (
+            QBittorrentClient(url, username, password) if url else None
+        )
+        if old is not None:
+            try:
+                await old.aclose()
+            except Exception:  # noqa: BLE001 - best effort closing the old client
+                logger.debug(
+                    "Failed to close previous qBittorrent client", exc_info=True
+                )
+
+    async def apply_effective_qbittorrent(self) -> None:
+        """Build the client from env/dashboard settings, or clear it when unset."""
+        settings = await self.qbittorrent_settings()
+        if settings is None:
+            await self.apply_qbittorrent_connection("", "", "")
+        else:
+            await self.apply_qbittorrent_connection(*settings)
+
     async def setup_hook(self) -> None:
         await self.store.connect()
         logger.info("Storage backend: %s", self.store.backend_name)
@@ -333,6 +378,17 @@ class VaultRequestrr(commands.Bot):
             logger.info("Connected to Seerr at %s", self.seerr_url)
         except SeerrError as exc:
             logger.warning("Could not verify Seerr connection: %s", exc)
+
+        # Optional live download progress. No startup probe: qBittorrent may
+        # start after the bot, and the poller already falls back to Seerr when
+        # the client is unreachable.
+        await self.apply_effective_qbittorrent()
+        if self.qbittorrent is not None:
+            settings = await self.qbittorrent_settings()
+            logger.info(
+                "Live download progress from qBittorrent at %s",
+                settings[0] if settings else "?",
+            )
 
         # Restore dashboard-persisted settings. An explicitly-set env var wins
         # for the settings that used to be dashboard-only.
@@ -488,6 +544,8 @@ class VaultRequestrr(commands.Bot):
         self.notifications.stop()
         await self.web.stop()
         await self.seerr.aclose()
+        if self.qbittorrent is not None:
+            await self.qbittorrent.aclose()
         if self.plex is not None:
             await self.plex.aclose()
         await self.store.close()

@@ -592,6 +592,7 @@ async def test_get_request_parses_download_percent_and_eta():
 
     assert info.download_percent == 75
     assert info.download_eta == datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
+    assert info.download_ids == ("abc",)
     assert info.downloading is True
     assert info.download_finished is False
 
@@ -629,6 +630,7 @@ async def test_get_request_uses_4k_download_status_and_skips_unknown_sizes():
 
     assert info.download_percent is None  # unknown size => no guessed percentage
     assert info.download_eta is not None  # timeLeft fallback still gives an ETA
+    assert info.download_ids == ("uhd",)  # 4K request uses downloadStatus4k
     assert info.downloading is False  # 0 bytes and no "downloading" status
     assert info.download_finished is False
 

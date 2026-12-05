@@ -130,6 +130,30 @@ def test_web_only_settings_have_env_fallbacks(monkeypatch):
     assert cfg.sonarr_api_key == "sk"
 
 
+def test_qbittorrent_settings_are_optional(monkeypatch):
+    _set_required(monkeypatch)
+    for var in (
+        "QBITTORRENT_URL",
+        "QBITTORRENT_USERNAME",
+        "QBITTORRENT_PASSWORD",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg = Config.from_env()
+    assert cfg.qbittorrent_url is None
+    assert cfg.qbittorrent_username is None
+    assert cfg.qbittorrent_password is None
+
+    monkeypatch.setenv("QBITTORRENT_URL", "http://qbt:8080/")
+    monkeypatch.setenv("QBITTORRENT_USERNAME", "admin")
+    monkeypatch.setenv("QBITTORRENT_PASSWORD", "secret")
+
+    cfg = Config.from_env()
+    assert cfg.qbittorrent_url == "http://qbt:8080"  # trailing slash trimmed
+    assert cfg.qbittorrent_username == "admin"
+    assert cfg.qbittorrent_password == "secret"
+
+
 def test_command_defaults(monkeypatch):
     _set_required(monkeypatch)
 

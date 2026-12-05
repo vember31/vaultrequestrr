@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import discord
 from discord.ext import tasks
@@ -20,6 +20,7 @@ from discord.ext import tasks
 from . import brand_label
 from .arr import ArrError
 from .presentation import seasons_label, title_link
+from .qbittorrent import QBittorrentError, aggregate_progress
 from .request_cards import sync_request_status
 from .seerr import (
     ISSUE_RESOLVED,
@@ -55,6 +56,12 @@ PENDING_POLL_SECONDS = 30
 DOWNLOADING_POLL_SECONDS = 10
 ACTIVE_POLL_SECONDS = 120
 MIN_POLL_SECONDS = 10
+
+# With a qBittorrent progress source configured, the loop still ticks every 10s
+# while downloading, but Seerr only needs to supply request/media status (its
+# queue snapshot refreshes once a minute anyway). Fetch live progress from
+# qBittorrent on every tick and refresh the Seerr side at this cadence.
+SEERR_REFRESH_SECONDS = 30
 
 # The main loop may tick every 10s while downloading, but these side tasks do
 # not need that frequency. Gate them independently so a tight request cadence
@@ -123,6 +130,11 @@ class NotificationService:
         self._last_external_sync = float("-inf")
         self._last_issue_poll = float("-inf")
         self._last_regrab_poll = float("-inf")
+        # Per-request Seerr snapshots used while qBittorrent supplies the live
+        # progress. Without a qBittorrent client these stay empty and every
+        # check polls Seerr as before.
+        self._last_info: dict[int, RequestInfo] = {}
+        self._last_seerr_poll: dict[int, float] = {}
 
     def start(self) -> None:
         if not self._loop.is_running():
@@ -296,7 +308,7 @@ class NotificationService:
             tracked = await self._adopt_request(request_id)
         if tracked is None:
             return
-        await self._check_one(tracked)
+        await self._check_one(tracked, force=True)
 
     # -- subscriptions to existing requests --------------------------------
 
@@ -546,6 +558,7 @@ class NotificationService:
             logger.exception("Failed to load pending tracked requests")
             return
 
+        self._prune_info_cache(pending)
         for tracked in pending:
             try:
                 await self._check_one(tracked)
@@ -571,16 +584,98 @@ class NotificationService:
         except Exception:  # noqa: BLE001
             logger.exception("Failed to adapt poll cadence")
 
-    async def _check_one(self, tracked: TrackedRequest) -> None:
-        runtime = self.bot.runtime
+    def _forget_info(self, request_id: int) -> None:
+        """Drop cached Seerr status for a request that is no longer pending."""
+        self._last_info.pop(request_id, None)
+        self._last_seerr_poll.pop(request_id, None)
+
+    def _prune_info_cache(self, pending: list[TrackedRequest]) -> None:
+        active = {tracked.request_id for tracked in pending}
+        for request_id in list(self._last_info):
+            if request_id not in active:
+                self._forget_info(request_id)
+
+    async def _refresh_info(
+        self, tracked: TrackedRequest, *, force: bool
+    ) -> RequestInfo | None:
+        """Return the Seerr snapshot, reusing it while qBittorrent is live.
+
+        Seerr's queue snapshot only changes once a minute, so with a qBittorrent
+        client configured there is no point asking Seerr every 10 seconds. A
+        webhook-triggered check passes ``force=True`` to bypass the cache.
+        """
+        qbittorrent = getattr(self.bot, "qbittorrent", None)
+        cached = self._last_info.get(tracked.request_id)
+        if (
+            qbittorrent is not None
+            and not force
+            and cached is not None
+            and time.monotonic()
+            - self._last_seerr_poll.get(tracked.request_id, float("-inf"))
+            < SEERR_REFRESH_SECONDS
+        ):
+            return cached
+
         try:
             info = await self.bot.seerr.get_request(tracked.request_id)
         except SeerrError as exc:
             if "404" in str(exc):  # request deleted in Seerr — stop tracking
                 await self.bot.store.remove_tracked(tracked.request_id)
+                self._forget_info(tracked.request_id)
+            elif cached is not None:
+                # A transient Seerr failure shouldn't lose live progress.
+                logger.debug(
+                    "Could not refresh request %s; using cached status: %s",
+                    tracked.request_id,
+                    exc,
+                )
+                return cached
             else:
-                logger.debug("Could not refresh request %s: %s", tracked.request_id, exc)
+                logger.debug(
+                    "Could not refresh request %s: %s", tracked.request_id, exc
+                )
+            return None
+
+        if qbittorrent is not None:
+            self._last_info[tracked.request_id] = info
+            self._last_seerr_poll[tracked.request_id] = time.monotonic()
+        return info
+
+    async def _apply_live_progress(self, info: RequestInfo) -> RequestInfo:
+        """Replace Seerr's stale queue numbers with qBittorrent's live ones."""
+        qbittorrent = getattr(self.bot, "qbittorrent", None)
+        if qbittorrent is None or not info.download_ids:
+            return info
+        try:
+            torrents = await qbittorrent.torrents(info.download_ids)
+        except QBittorrentError as exc:
+            logger.debug(
+                "Could not read qBittorrent progress for request %s: %s",
+                info.id,
+                exc,
+            )
+            return info
+        progress = aggregate_progress(torrents)
+        if progress is None:
+            # The torrent may already have been removed after import; keep
+            # Seerr's snapshot as the fallback.
+            return info
+        return replace(
+            info,
+            download_percent=progress.percent,
+            download_eta=progress.eta,
+            downloading=progress.downloading,
+            download_finished=progress.finished,
+        )
+
+    async def _check_one(
+        self, tracked: TrackedRequest, *, force: bool = False
+    ) -> None:
+        runtime = self.bot.runtime
+        info = await self._refresh_info(tracked, force=force)
+        if info is None:
             return
+        info = await self._apply_live_progress(info)
 
         # Declined takes priority over availability.
         if info.request_status == REQUEST_DECLINED:
@@ -597,6 +692,7 @@ class NotificationService:
                 request_status=info.request_status,
                 media_status=info.media_status,
             )
+            self._forget_info(tracked.request_id)
             return
 
         if _request_available(tracked, info):
@@ -614,6 +710,7 @@ class NotificationService:
                 media_status=info.media_status,
                 available=True,
             )
+            self._forget_info(tracked.request_id)
             return
 
         # Still in flight — just record the latest status. Only edit the card
