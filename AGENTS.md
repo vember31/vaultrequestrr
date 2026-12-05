@@ -44,9 +44,10 @@ and quality-of-life features listed below.
      flow while keeping announcement cards if desired.
    - Public confirmation/announcement cards are remembered in
      `request_messages`; their Status field shows `Pending`, `Downloading`
-     (with Seerr's percent/ETA, rendered as a Discord local-time timestamp) or
-     `Now available`. Declines show `Not available`; approval is not a visible
-     status. Ephemeral responses are not stored (they cannot be fetched again).
+     (a soft 20-cell `▰`/`▱` bar, percentage, downloaded/total size, live
+     qBittorrent speed and a Discord-relative ETA) or `Now available`.
+     Declines show `Not available`; approval is not a visible status.
+     Ephemeral responses are not stored (they cannot be fetched again).
    - Seerr exposes download progress as `media.downloadStatus` /
      `downloadStatus4k` on `GET /request/{id}`. Items are de-duplicated by
      `downloadId` (season packs appear once per episode); if any size is
@@ -58,14 +59,14 @@ and quality-of-life features listed below.
      username/password) is set via env or Dashboard → Settings → Services, the
      bot uses Seerr's `downloadId` values as torrent hashes and queries
      qBittorrent's `torrents/info?hashes=…` every 10s for live
-     percent/ETA/state. Seerr is still the source of approval/availability
-     status; while a qBittorrent client is configured its request status is
-     cached and refreshed at most every 30s, and webhook checks bypass that
-     cache. The first appearance of a download still depends on Seerr's
-     once-a-minute snapshot, so progress can lag up to ~1 minute at grab time
-     and is live afterwards. If qBittorrent is unreachable, returns no matching
-     hashes, or a request has no `downloadId`, progress falls back to Seerr's
-     snapshot.
+     percent/ETA/state/bytes/speed. Seerr is still the source of
+     approval/availability status; while a qBittorrent client is configured its
+     request status is cached and refreshed at most every 30s, and webhook
+     checks bypass that cache. The first appearance of a download still depends
+     on Seerr's once-a-minute snapshot, so progress can lag up to ~1 minute at
+     grab time and is live afterwards. If qBittorrent is unreachable, returns
+     no matching hashes, or a request has no `downloadId`, progress falls back
+     to Seerr's snapshot.
    - "Downloading" is only shown when an item has actually started (Seerr
      reports `status=downloading`, or bytes have moved). A title that is merely
      monitored/PROCESSING — or queued at 0% — stays "Pending" until then.
@@ -295,7 +296,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `341 passed, 1 skipped`.
+- Local baseline: `345 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 

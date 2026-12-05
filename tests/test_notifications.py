@@ -285,7 +285,9 @@ async def test_poll_updates_original_card_with_download_percent_and_eta(store):
 
     status = next(field for field in message.embeds[-1].fields if field.name == "Status")
     assert status.value == (
-        f"📥 Downloading — 42% · ETA <t:{int(eta.timestamp())}:t>"
+        "📥 Downloading — **42%**\n"
+        "`▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱`\n"
+        f"ETA <t:{int(eta.timestamp())}:R>"
     )
 
     # The next poll refreshes the same field as the percentage advances.
@@ -327,10 +329,11 @@ async def test_qbittorrent_progress_overrides_stale_seerr_snapshot(store):
         [
             {
                 "hash": "abc123",
-                "progress": 0.42,
+                "progress": 0.62,
                 "state": "downloading",
-                "size": 1000,
-                "amount_left": 580,
+                "size": 22 * 1024**3 + 900 * 1024**2,
+                "amount_left": 8 * 1024**3 + 700 * 1024**2,
+                "dlspeed": int(24.8 * 1024**2),
                 "eta": 120,
             }
         ]
@@ -347,7 +350,9 @@ async def test_qbittorrent_progress_overrides_stale_seerr_snapshot(store):
     await svc._poll()
 
     status = next(field for field in message.embeds[-1].fields if field.name == "Status")
-    assert "📥 Downloading" in status.value and "42%" in status.value
+    assert "📥 Downloading" in status.value and "62%" in status.value
+    assert "14.2 GB / 22.9 GB" in status.value
+    assert "24.8 MB/s" in status.value
     assert bot.qbittorrent.calls == [("abc123",)]
     assert (await store.get_tracked(10)).download_state == "downloading"
 

@@ -89,9 +89,10 @@ user.
   once an actual queue item is moving, not as soon as the title is monitored.
   The poller adapts to 30s while waiting and 10s while downloading.
 - **Live qBittorrent progress (optional)** — with `QBITTORRENT_URL` configured,
-  the Downloading percentage/ETA is read straight from qBittorrent every 10s
-  instead of Seerr's once-a-minute snapshot, while Seerr remains the source of
-  approval and availability status. Configure it from the dashboard or env.
+  the Downloading status is read straight from qBittorrent every 10s instead of
+  Seerr's once-a-minute snapshot. Cards show a soft 20-cell progress bar,
+  percentage, downloaded/total size, transfer speed and a relative ETA, while
+  Seerr remains the source of approval and availability status. Configure it from the dashboard or env.
 - **Admin bulk linking** — import links from Discord IDs already stored in
   Seerr's notification settings, so users don't have to self-link first
 - **Notify me for existing requests** — if a movie or season is already

@@ -1,4 +1,7 @@
 from vaultrequestrr.presentation import (
+    format_bytes,
+    format_speed,
+    progress_bar,
     rating_text,
     runtime_text,
     season_link,
@@ -56,3 +59,23 @@ def test_rating_and_runtime_text():
     assert runtime_text(120) == "2h"
     assert runtime_text(45) == "45m"
     assert runtime_text(None) is None
+
+
+def test_progress_bar():
+    assert progress_bar(None) is None
+    assert progress_bar(0) == "▱" * 20
+    assert progress_bar(42) == "▰" * 8 + "▱" * 12
+    assert progress_bar(99) == "▰" * 19 + "▱"
+    assert progress_bar(100) == "▰" * 20
+    assert progress_bar(150) == "▰" * 20
+
+
+def test_byte_and_speed_formatting():
+    assert format_bytes(None) is None
+    assert format_bytes(0) == "0 B"
+    assert format_bytes(512) == "512 B"
+    assert format_bytes(1024) == "1.0 KB"
+    assert format_bytes(14 * 1024**3 + 200 * 1024**2) == "14.2 GB"
+    assert format_speed(None) is None
+    assert format_speed(0) == "0 B/s"
+    assert format_speed(int(24.8 * 1024**2)) == "24.8 MB/s"

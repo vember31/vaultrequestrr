@@ -104,6 +104,7 @@ def test_aggregate_progress_uses_total_size_and_latest_eta():
                 "state": "downloading",
                 "size": 1000,
                 "amount_left": 100,
+                "dlspeed": 1000,
                 "eta": 60,
             },
             {
@@ -111,6 +112,7 @@ def test_aggregate_progress_uses_total_size_and_latest_eta():
                 "state": "queuedDL",
                 "size": 1000,
                 "amount_left": 1000,
+                "dlspeed": 500,
                 "eta": 8640000,  # qBittorrent's "infinite"
             },
         ],
@@ -121,6 +123,11 @@ def test_aggregate_progress_uses_total_size_and_latest_eta():
     assert progress.percent == 45  # (2000 - 1100) / 2000
     assert progress.downloading is True
     assert progress.finished is False
+    assert progress.downloaded_bytes == 900
+    assert progress.total_bytes == 2000
+    assert progress.left_bytes == 1100
+    assert progress.speed_bps == 1500
+    assert progress.torrent_count == 2
     assert progress.eta is not None
     assert (progress.eta - now).total_seconds() == 60
 
@@ -142,6 +149,11 @@ def test_aggregate_progress_marks_complete_torrent_finished():
     assert progress.percent == 100
     assert progress.downloading is False
     assert progress.finished is True
+    assert progress.downloaded_bytes == 1000
+    assert progress.total_bytes == 1000
+    assert progress.left_bytes == 0
+    assert progress.speed_bps == 0
+    assert progress.torrent_count == 1
     assert progress.eta is None
 
 

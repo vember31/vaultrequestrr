@@ -592,6 +592,8 @@ async def test_get_request_parses_download_percent_and_eta():
 
     assert info.download_percent == 75
     assert info.download_eta == datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
+    assert info.download_size == 1000
+    assert info.download_left == 250
     assert info.download_ids == ("abc",)
     assert info.downloading is True
     assert info.download_finished is False
@@ -630,6 +632,7 @@ async def test_get_request_uses_4k_download_status_and_skips_unknown_sizes():
 
     assert info.download_percent is None  # unknown size => no guessed percentage
     assert info.download_eta is not None  # timeLeft fallback still gives an ETA
+    assert info.download_size is None and info.download_left is None
     assert info.download_ids == ("uhd",)  # 4K request uses downloadStatus4k
     assert info.downloading is False  # 0 bytes and no "downloading" status
     assert info.download_finished is False
@@ -666,6 +669,8 @@ async def test_get_request_keeps_queued_item_not_downloading():
         await client.aclose()
 
     assert info.download_percent == 0
+    assert info.download_size == 1000
+    assert info.download_left == 1000
     assert info.downloading is False
     assert info.download_finished is False
 
@@ -701,6 +706,8 @@ async def test_get_request_marks_completed_queue_item_as_finished():
         await client.aclose()
 
     assert info.download_percent == 100
+    assert info.download_size == 1000
+    assert info.download_left == 0
     assert info.downloading is False
     assert info.download_finished is True
 

@@ -46,6 +46,11 @@ class TorrentProgress:
     eta: datetime | None = None
     downloading: bool = False
     finished: bool = False
+    downloaded_bytes: int | None = None
+    total_bytes: int | None = None
+    left_bytes: int | None = None
+    speed_bps: int | None = None
+    torrent_count: int = 0
 
 
 class QBittorrentClient:
@@ -206,6 +211,7 @@ def aggregate_progress(
     now = now or datetime.now(timezone.utc)
     total_size = 0
     total_left = 0
+    total_speed = 0
     sizes_ok = True
     percents: list[float] = []
     etas: list[datetime] = []
@@ -239,6 +245,11 @@ def aggregate_progress(
             sizes_ok = False
 
         try:
+            total_speed += int(item.get("dlspeed") or 0)
+        except (TypeError, ValueError):
+            pass
+
+        try:
             eta_seconds = int(item.get("eta"))
         except (TypeError, ValueError):
             eta_seconds = None
@@ -258,6 +269,14 @@ def aggregate_progress(
     else:
         percent = None
 
+    total_bytes = total_size if sizes_ok and total_size > 0 else None
+    left_bytes = total_left if total_bytes is not None else None
+    downloaded_bytes = (
+        max(0, total_bytes - left_bytes)
+        if total_bytes is not None and left_bytes is not None
+        else None
+    )
+
     return TorrentProgress(
         percent=percent,
         eta=max(etas) if etas else None,
@@ -267,4 +286,9 @@ def aggregate_progress(
         # Downloading state.
         downloading=started and not all_finished,
         finished=all_finished,
+        downloaded_bytes=downloaded_bytes,
+        total_bytes=total_bytes,
+        left_bytes=left_bytes,
+        speed_bps=total_speed,
+        torrent_count=len(items),
     )

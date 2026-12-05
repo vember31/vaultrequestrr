@@ -135,7 +135,49 @@ def test_downloading_status_includes_percent_and_eta():
         download_percent=42,
         download_eta=eta,
     )
-    assert value == f"📥 Downloading — 42% · ETA <t:{int(eta.timestamp())}:t>"
+    assert value == (
+        "📥 Downloading — **42%**\n"
+        "`▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱`\n"
+        f"ETA <t:{int(eta.timestamp())}:R>"
+    )
+
+
+def test_downloading_status_shows_size_speed_and_torrent_count():
+    eta = datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
+    value, _color = request_status_display(
+        REQUEST_APPROVED,
+        STATUS_PROCESSING,
+        downloading=True,
+        download_percent=62,
+        download_eta=eta,
+        download_size=22 * 1024**3 + 900 * 1024**2,
+        download_left=8 * 1024**3 + 700 * 1024**2,
+        download_speed=int(24.8 * 1024**2),
+        download_torrents=2,
+    )
+    assert value == (
+        "📥 Downloading — **62%** · 2 torrents\n"
+        "`▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱`\n"
+        f"**14.2 GB / 22.9 GB** · **24.8 MB/s** · ETA <t:{int(eta.timestamp())}:R>"
+    )
+
+
+def test_downloading_status_seerr_fallback_omits_speed():
+    eta = datetime(2030, 1, 2, 12, 30, tzinfo=timezone.utc)
+    value, _color = request_status_display(
+        REQUEST_APPROVED,
+        STATUS_PROCESSING,
+        downloading=True,
+        download_percent=62,
+        download_eta=eta,
+        download_size=22 * 1024**3 + 900 * 1024**2,
+        download_left=8 * 1024**3 + 700 * 1024**2,
+    )
+    assert value == (
+        "📥 Downloading — **62%**\n"
+        "`▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱`\n"
+        f"**14.2 GB / 22.9 GB** · ETA <t:{int(eta.timestamp())}:R>"
+    )
 
 
 @pytest.mark.asyncio
@@ -158,7 +200,9 @@ async def test_sync_updates_status_field_and_colour(store):
     )
 
     assert _status_field(message).value == (
-        f"📥 Downloading — 42% · ETA <t:{int(eta.timestamp())}:t>"
+        "📥 Downloading — **42%**\n"
+        "`▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱`\n"
+        f"ETA <t:{int(eta.timestamp())}:R>"
     )
     assert message.edits and all(
         e.color == discord.Color.blurple() for e in message.embeds

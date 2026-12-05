@@ -228,6 +228,13 @@ class RequestInfo:
     # no active queue item is visible or the size is unknown.
     download_percent: int | None = None
     download_eta: datetime | None = None
+    # Total/remaining bytes from the same snapshot, when every queue item's size
+    # is known. Used for the card's "downloaded / total" line.
+    download_size: int | None = None
+    download_left: int | None = None
+    # Live transfer speed/count from qBittorrent; Seerr's snapshot has no speed.
+    download_speed: int | None = None
+    download_torrents: int = 0
     # Queue-item ids (``downloadId``) from Seerr's snapshot. For torrent clients
     # these are qBittorrent info hashes, letting the poller fetch live progress
     # directly from qBittorrent instead of waiting for Seerr's once-a-minute
@@ -899,6 +906,8 @@ class SeerrClient:
             download_eta,
             downloading,
             download_finished,
+            download_size,
+            download_left,
         ) = _download_progress(media, bool(data.get("is4k")))
         season_status = {
             s.get("seasonNumber"): s.get("status")
@@ -920,6 +929,8 @@ class SeerrClient:
             ],
             download_percent=download_percent,
             download_eta=download_eta,
+            download_size=download_size,
+            download_left=download_left,
             download_ids=_download_ids(media, bool(data.get("is4k"))),
             downloading=downloading,
             download_finished=download_finished,
@@ -1210,12 +1221,12 @@ def _download_ids(media: dict[str, Any], is_4k: bool) -> tuple[str, ...]:
 
 def _download_progress(
     media: dict[str, Any], is_4k: bool
-) -> tuple[int | None, datetime | None, bool, bool]:
-    """Aggregate Seerr's per-queue-item downloadStatus into percent + latest ETA.
+) -> tuple[int | None, datetime | None, bool, bool, int | None, int | None]:
+    """Aggregate Seerr's per-queue-item downloadStatus into progress + sizes.
 
     A season pack shows up once per episode with the same downloadId, so items
     are de-duplicated before summing. If any size is still unknown the percent
-    is omitted rather than guessing.
+    and byte totals are omitted rather than guessed.
 
     ``downloading`` is true when an item is actively transferring;
     ``download_finished`` is true once the queue reports completed/importing or
@@ -1223,7 +1234,7 @@ def _download_progress(
     """
     raw = media.get("downloadStatus4k" if is_4k else "downloadStatus") or []
     if not isinstance(raw, list):
-        return None, None, False, False
+        return None, None, False, False, None, None
 
     items: dict[object, dict[str, Any]] = {}
     for index, item in enumerate(raw):
@@ -1266,12 +1277,22 @@ def _download_progress(
             etas.append(eta)
 
     percent = None
+    total_bytes = left_bytes = None
     if sizes_ok and sizes and all(size > 0 for size, _left in sizes):
         total = sum(size for size, _left in sizes)
         left = sum(left for _size, left in sizes)
+        total_bytes = total
+        left_bytes = left
         percent = max(0, min(100, round((total - left) / total * 100)))
 
-    return percent, (max(etas) if etas else None), downloading, finished
+    return (
+        percent,
+        (max(etas) if etas else None),
+        downloading,
+        finished,
+        total_bytes,
+        left_bytes,
+    )
 
 
 def _to_quota(raw: dict[str, Any]) -> QuotaStatus:

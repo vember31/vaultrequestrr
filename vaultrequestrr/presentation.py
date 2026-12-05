@@ -96,3 +96,41 @@ def runtime_text(minutes: int | None) -> str | None:
     if hours:
         return f"{hours}h"
     return f"{mins}m"
+
+
+def progress_bar(percent: int | None, width: int = 20) -> str | None:
+    """Unicode progress bar, or None when the percentage isn't known.
+
+    ``▰``/``▱`` render as a softer bar than full blocks and stay legible in
+    Discord's proportional font. The bar is only ever completely full at 100%.
+    """
+    if percent is None:
+        return None
+    percent = max(0, min(100, int(percent)))
+    if percent >= 100:
+        filled = width
+    else:
+        filled = min(width - 1, int(percent * width / 100))
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def format_bytes(value: int | None) -> str | None:
+    """Human-readable byte count using binary units (e.g. "14.2 GB")."""
+    if value is None:
+        return None
+    if value <= 0:
+        return "0 B"
+    size = float(value)
+    if size < 1024:
+        return f"{int(size)} B"
+    for unit in ("KB", "MB", "GB", "TB"):
+        size /= 1024
+        if size < 1024 or unit == "TB":
+            return f"{size:.1f} {unit}"
+    return f"{size:.1f} TB"
+
+
+def format_speed(value: int | None) -> str | None:
+    """Human-readable transfer speed (e.g. "24.8 MB/s")."""
+    text = format_bytes(value)
+    return f"{text}/s" if text is not None else None

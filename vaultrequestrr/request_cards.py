@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 import discord
 
+from .presentation import format_bytes, format_speed, progress_bar
 from .seerr import (
     REQUEST_DECLINED,
     REQUEST_PENDING,
@@ -47,6 +48,10 @@ def request_status_display(
     download_finished: bool = False,
     download_percent: int | None = None,
     download_eta: datetime | None = None,
+    download_size: int | None = None,
+    download_left: int | None = None,
+    download_speed: int | None = None,
+    download_torrents: int = 0,
 ) -> tuple[str, discord.Color]:
     """Text and colour for the current content lifecycle state.
 
@@ -68,17 +73,38 @@ def request_status_display(
     # media_status PROCESSING only means "monitored in Radarr/Sonarr", not that
     # bytes are moving. Wait for an actual queue item (info.downloading).
     if downloading:
-        details = []
+        heading = "📥 Downloading"
         if download_percent is not None:
-            details.append(f"{download_percent}%")
+            heading += f" — **{download_percent}%**"
+        if download_torrents > 1:
+            heading += f" · {download_torrents} torrents"
+
+        lines = [heading]
+        bar = progress_bar(download_percent)
+        if bar:
+            # Monospace keeps every cell the same width on all clients.
+            lines.append(f"`{bar}`")
+
+        metrics: list[str] = []
+        if download_size is not None and download_left is not None:
+            downloaded = max(0, download_size - download_left)
+            downloaded_text = format_bytes(downloaded)
+            total_text = format_bytes(download_size)
+            if downloaded_text and total_text:
+                metrics.append(f"**{downloaded_text} / {total_text}**")
+        speed = format_speed(download_speed)
+        if speed:
+            metrics.append(f"**{speed}**")
         if download_eta is not None:
-            # Discord renders <t:...> in each viewer's own timezone.
             eta = download_eta
             if eta.tzinfo is None:
                 eta = eta.replace(tzinfo=timezone.utc)
-            details.append(f"ETA <t:{int(eta.timestamp())}:t>")
-        suffix = f" — {' · '.join(details)}" if details else ""
-        return f"📥 Downloading{suffix}", discord.Color.blurple()
+            # Relative timestamps update in each viewer's client and timezone.
+            metrics.append(f"ETA <t:{int(eta.timestamp())}:R>")
+        if metrics:
+            lines.append(" · ".join(metrics))
+
+        return "\n".join(lines), discord.Color.blurple()
     if download_finished:
         return (
             "📦 Download complete — pending import to Plex",
@@ -157,6 +183,10 @@ async def sync_request_status(
     download_finished: bool = False,
     download_percent: int | None = None,
     download_eta: datetime | None = None,
+    download_size: int | None = None,
+    download_left: int | None = None,
+    download_speed: int | None = None,
+    download_torrents: int = 0,
     skip_message_id: int | None = None,
 ) -> None:
     """Update the Status field on every remembered card for this request."""
@@ -178,6 +208,10 @@ async def sync_request_status(
         download_finished=download_finished,
         download_percent=download_percent,
         download_eta=download_eta,
+        download_size=download_size,
+        download_left=download_left,
+        download_speed=download_speed,
+        download_torrents=download_torrents,
     )
     cache = _status_cache(bot)
     rendered = (value, color.value)

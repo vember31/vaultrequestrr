@@ -664,6 +664,10 @@ class NotificationService:
             info,
             download_percent=progress.percent,
             download_eta=progress.eta,
+            download_size=progress.total_bytes,
+            download_left=progress.left_bytes,
+            download_speed=progress.speed_bps,
+            download_torrents=progress.torrent_count,
             downloading=progress.downloading,
             download_finished=progress.finished,
         )
@@ -752,6 +756,10 @@ class NotificationService:
                 download_finished=download_finished,
                 download_percent=info.download_percent,
                 download_eta=info.download_eta,
+                download_size=info.download_size,
+                download_left=info.download_left,
+                download_speed=info.download_speed,
+                download_torrents=info.download_torrents,
             )
 
     # -- issues ------------------------------------------------------------
