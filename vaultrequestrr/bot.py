@@ -39,7 +39,7 @@ class VaultRequestrr(commands.Bot):
         self.web = WebDashboard(self)
         self.plex: PlexClient | None = None
         # Optional live download-progress source. Seerr still supplies request
-        # status; qBittorrent supplies the 10s percentage/ETA updates.
+        # status; qBittorrent supplies the 2s percentage/ETA updates.
         self.qbittorrent: QBittorrentClient | None = None
 
     @property
@@ -477,8 +477,8 @@ class VaultRequestrr(commands.Bot):
         if self.config.poll_interval_seconds > 0:
             self.notifications.start()
             logger.info(
-                "Notification poller started (adaptive: 30s pending, 10s "
-                "downloading, %ds idle backstop)",
+                "Notification poller started (adaptive: 30s pending, 2s "
+                "watch/downloading, %ds idle backstop)",
                 self.config.poll_interval_seconds,
             )
 

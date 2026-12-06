@@ -99,6 +99,7 @@ class WebDashboard:
                 web.post("/settings/plex", self.plex_invites_action),
                 web.post("/settings/plex/disconnect", self.plex_disconnect_action),
                 web.post("/webhook/seerr", self.seerr_webhook),
+                web.post("/webhook/arr", self.arr_webhook),
             ]
         )
         return app
@@ -124,7 +125,12 @@ class WebDashboard:
             return await handler(request)
         # The webhook authenticates with its own shared secret, not the session.
         # The logo is public so it loads on the login page too.
-        if request.path in ("/login", "/webhook/seerr", "/icon.png"):
+        if request.path in (
+            "/login",
+            "/webhook/seerr",
+            "/webhook/arr",
+            "/icon.png",
+        ):
             return await handler(request)
         token = request.cookies.get(COOKIE)
         if token and token in self._sessions:
@@ -210,6 +216,84 @@ class WebDashboard:
             if request_id is not None:
                 await self.bot.notifications.check_request(request_id)
         # TEST_NOTIFICATION and anything else: acknowledge without acting.
+        return web.json_response({"ok": True})
+
+    async def arr_webhook(self, request: web.Request) -> web.Response:
+        """Inbound Radarr/Sonarr webhook for grab/import events.
+
+        The On Grab event fires the moment Radarr/Sonarr hands a release to the
+        download client, and its payload carries the TMDb id and the download
+        id (a qBittorrent info hash for torrents). That lets the request card
+        switch to Downloading immediately instead of waiting for Seerr's
+        once-a-minute Download Sync snapshot. Import events just force a status
+        refresh so availability is picked up quickly too.
+        """
+        secret = await self._effective_webhook_secret()
+        provided = request.query.get("token") or request.headers.get("X-Webhook-Token", "")
+        if not secret or not hmac.compare_digest(provided, secret):
+            return web.json_response({"error": "unauthorized"}, status=401)
+
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - malformed body
+            return web.json_response({"error": "invalid json"}, status=400)
+
+        event_type = str(
+            payload.get("eventType") or payload.get("event_type") or ""
+        ).strip()
+        if event_type.lower() not in {"grab", "download"}:
+            # Test/health/manual-interaction events need no action.
+            return web.json_response({"ok": True})
+
+        movie = payload.get("movie") if isinstance(payload.get("movie"), dict) else {}
+        series = (
+            payload.get("series") if isinstance(payload.get("series"), dict) else {}
+        )
+        remote_movie = (
+            payload.get("remoteMovie")
+            if isinstance(payload.get("remoteMovie"), dict)
+            else {}
+        )
+        media_type = "tv" if series else "movie"
+        tmdb_id = _webhook_int(series.get("tmdbId"))
+        if tmdb_id is None:
+            tmdb_id = _webhook_int(movie.get("tmdbId"))
+        if tmdb_id is None:
+            tmdb_id = _webhook_int(remote_movie.get("tmdbId"))
+
+        seasons: list[int] = []
+        for episode in payload.get("episodes") or []:
+            if not isinstance(episode, dict):
+                continue
+            season = _webhook_int(episode.get("seasonNumber"))
+            if season is not None and season not in seasons:
+                seasons.append(season)
+        if not seasons:
+            # Older Sonarr payloads may only carry the season on these objects.
+            for key in ("release", "episode", "downloadInfo"):
+                item = payload.get(key)
+                if not isinstance(item, dict):
+                    continue
+                season = _webhook_int(item.get("seasonNumber"))
+                if season is not None and season not in seasons:
+                    seasons.append(season)
+        download_id = str(payload.get("downloadId") or "").strip() or None
+
+        notifications = getattr(self.bot, "notifications", None)
+        arr_event = getattr(notifications, "arr_event", None)
+        if arr_event is not None and tmdb_id is not None:
+            try:
+                await arr_event(
+                    media_type=media_type,
+                    tmdb_id=tmdb_id,
+                    seasons=sorted(seasons),
+                    download_id=download_id,
+                    event_type=event_type,
+                )
+            except Exception:  # noqa: BLE001 - never make the arr retry a 500
+                logger.exception(
+                    "Failed to handle arr webhook for %s %s", media_type, tmdb_id
+                )
         return web.json_response({"ok": True})
 
     async def _effective_webhook_secret(self) -> str:
@@ -581,6 +665,12 @@ class WebDashboard:
             request_status=REQUEST_APPROVED if approve else REQUEST_DECLINED,
             notified_declined=None if approve else True,
         )
+        if approve:
+            watch_download = getattr(
+                getattr(self.bot, "notifications", None), "watch_download", None
+            )
+            if watch_download is not None:
+                watch_download(request_id)
         verb = "approved" if approve else "declined"
         raise web.HTTPFound("/approvals?msg=" + _q(f"Request {verb}."))
 
@@ -897,37 +987,46 @@ class WebDashboard:
         """
 
     def _webhook_card(self, request: web.Request, secret: str) -> str:
-        """Webhook secret + the ready-to-paste Seerr webhook URL."""
+        """Webhook secret + ready-to-paste Seerr/Radarr/Sonarr webhook URLs."""
         if secret:
             url = f"{request.scheme}://{request.host}/webhook/seerr?token={secret}"
+            arr_url = f"{request.scheme}://{request.host}/webhook/arr?token={secret}"
             status = (
                 '<p class="muted small">Enabled. In Seerr, add a <strong>Webhook</strong> '
                 "notification agent (Settings → Notifications → Webhook) pointing at:</p>"
                 f'<p><code>{html.escape(url)}</code></p>'
+                '<p class="muted small">Optional: for instant download-start cards, add a '
+                "<strong>Webhook</strong> connection in Radarr and Sonarr "
+                "(Settings → Connect) with the events <strong>On Grab</strong> and "
+                "<strong>On Import</strong> pointing at:</p>"
+                f'<p><code>{html.escape(arr_url)}</code></p>'
             )
             placeholder = "•••••••• (unchanged — leave blank to keep)"
         else:
             status = (
-                '<p class="muted small">Disabled — the webhook endpoint returns 401 until a '
+                '<p class="muted small">Disabled — both webhook endpoints return 401 until a '
                 "secret is set. Set one here, then point Seerr's Webhook agent at "
-                f'<code>{html.escape(request.scheme)}://{html.escape(request.host)}/webhook/seerr?token=YOUR_SECRET</code>.</p>'
+                f'<code>{html.escape(request.scheme)}://{html.escape(request.host)}/webhook/seerr?token=YOUR_SECRET</code> '
+                "and optionally Radarr/Sonarr's Webhook connection at "
+                f'<code>{html.escape(request.scheme)}://{html.escape(request.host)}/webhook/arr?token=YOUR_SECRET</code>.</p>'
             )
             placeholder = "Webhook secret"
         return f"""
         <div class="card">
-          <h2>Seerr webhook</h2>
+          <h2>Seerr &amp; Radarr/Sonarr webhooks</h2>
           {status}
           <form method="post" action="/settings/webhook">
             <label class="field">Webhook secret
               <input type="password" name="webhook_secret" placeholder="{html.escape(placeholder)}" autocomplete="off">
             </label>
-            <label class="check"><input type="checkbox" name="clear"> Disable webhook (clear the secret)</label>
+            <label class="check"><input type="checkbox" name="clear"> Disable webhooks (clear the secret)</label>
             <button type="submit">Save</button>
             <button type="submit" name="action" value="generate" class="chip">Generate</button>
           </form>
-          <p class="muted small">Drives instant request/issue notifications. Stored in the
-            database and kept across restarts (the <code>WEBHOOK_SECRET</code> env var is only
-            the first-run default).</p>
+          <p class="muted small">Drives instant request/issue notifications, and updates request
+            cards the moment Radarr/Sonarr grabs a release. Stored in the database and kept
+            across restarts (the <code>WEBHOOK_SECRET</code> env var is only the first-run
+            default).</p>
         </div>
         """
 
@@ -1203,10 +1302,11 @@ class WebDashboard:
         <div class="card">
           <h2>qBittorrent progress</h2>
           <p class="muted small">Optional. When configured, request cards read the
-            live download percentage and ETA straight from qBittorrent every 10
+            live download percentage and ETA straight from qBittorrent every 2
             seconds, instead of waiting for Seerr's once-a-minute queue snapshot.
             Seerr still supplies approval and availability status; qBittorrent is
-            matched to each request by the torrent hash Seerr reports.</p>
+            matched to each request by the torrent hash Seerr or the
+            Radarr/Sonarr webhook reports.</p>
           <form method="post" action="/settings/qbittorrent">
             <label class="field">qBittorrent URL
               <input type="text" name="qbittorrent_url" value="{html.escape(url)}" placeholder="http://host:8080">

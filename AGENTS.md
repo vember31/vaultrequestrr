@@ -52,22 +52,29 @@ and quality-of-life features listed below.
      `downloadStatus4k` on `GET /request/{id}`. Items are de-duplicated by
      `downloadId` (season packs appear once per episode); if any size is
      unknown the percentage is omitted rather than guessed. Seerr's own
-     Download Sync job refreshes that snapshot once a minute, so without a
-     qBittorrent connection the card can only change at that cadence even
-     though the bot may poll every 10s.
+     Download Sync job refreshes that snapshot once a minute, so Seerr alone
+     cannot show a fast grab before it is already finished.
+   - **Live progress sources.** The poller watches the Radarr/Sonarr queue
+     directly (`ArrManager.download_progress`, using the bot's own arr
+     connections or, when none are configured, the servers in Seerr's
+     settings) and answers a Radarr/Sonarr **On Grab** webhook at
+     `/webhook/arr`. Both supply the `downloadId` immediately, so a card can
+     switch to Downloading before Seerr's once-a-minute snapshot catches up.
+     The webhook payload also seeds the torrent hash, letting the first 2s
+     check query qBittorrent even before Seerr/arr report it. Point Radarr and
+     Sonarr at Settings → Connect → Webhook with On Grab + On Import, using
+     the same `WEBHOOK_SECRET` token as the Seerr webhook. Without the
+     webhook, the arr queue poll is the fallback.
    - **Optional live qBittorrent progress.** When `QBITTORRENT_URL` (plus
      username/password) is set via env or Dashboard → Settings → Services, the
-     bot uses Seerr's `downloadId` values as torrent hashes and queries
-     qBittorrent's `torrents/info?hashes=…` every 10s for live
-     percent/ETA/state/bytes/speed. Seerr is still the source of
-     approval/availability status; while a qBittorrent client is configured its
-     request status is cached and refreshed at most every 30s, and webhook
-     checks bypass that cache. The first appearance of a download still depends
-     on Seerr's once-a-minute snapshot, so progress can lag up to ~1 minute at
-     grab time and is live afterwards. If qBittorrent is unreachable, returns
-     no matching hashes, or a request has no `downloadId`, progress falls back
-     to Seerr's snapshot.
-   - "Downloading" is only shown when an item has actually started (Seerr
+     bot queries qBittorrent's `torrents/info?hashes=…` every 2s while a
+     download is active. Seerr is still the source of approval/availability
+     status; while a qBittorrent client is configured its request status is
+     cached and refreshed at most every 30s, and webhook checks bypass that
+     cache. If qBittorrent is unreachable, returns no matching hashes, or a
+     request has no `downloadId`, progress falls back to the arr queue or
+     Seerr's snapshot.
+   - "Downloading" is only shown when an item has actually started (Seerr/arr
      reports `status=downloading`, or bytes have moved). A title that is merely
      monitored/PROCESSING — or queued at 0% — stays "Pending" until then.
    - When the queue item reports `completed`/importing, or disappears after an
@@ -76,11 +83,14 @@ and quality-of-life features listed below.
      "imported, awaiting Plex scan" state; the bot persists `download_state`
      ('downloading'/'finished') on `tracked_requests` so the state survives a
      restart and `/myrequests` can show it too.
-   - The poller is adaptive: requests waiting for approval (or approved but
-     not downloading) are checked every 30s, downloads every 10s, and once
-     nothing is in flight it relaxes to `POLL_INTERVAL_SECONDS` (polling-only
-     setups without a webhook stay at 120s for external-request discovery).
-     Webhooks only signal request/issue transitions, not download progress.
+   - The poller is adaptive: requests waiting for approval or the arr grab are
+     checked every 30s, and newly submitted/approved requests are watched every
+     2s for 15 minutes (or until the queue starts) so a fast grab can't slip
+     between checks. Active downloads stay at 2s until they finish. Once nothing
+     is in flight it relaxes to `POLL_INTERVAL_SECONDS` (polling-only setups
+     without a webhook stay at 120s for external-request discovery). Seerr
+     webhooks signal request/issue transitions; the Radarr/Sonarr webhook
+     additionally signals the grab and import.
    - `channel_id`/`message_id` in `request_messages` and `issue_messages` are
      `BIGINT` on PostgreSQL; Discord snowflakes exceed 32-bit INTEGER. Older
      PostgreSQL databases are widened automatically on connect.
@@ -169,7 +179,7 @@ and quality-of-life features listed below.
 - `vaultrequestrr/presentation.py` — shared TMDB title/season links plus rating
   and runtime formatting for Discord cards and the dashboard.
 - `vaultrequestrr/qbittorrent.py` — optional qBittorrent Web API v2 client and
-  torrent-progress aggregation for live 10s download updates.
+  torrent-progress aggregation for live 2s download updates.
 - `vaultrequestrr/store.py` — SQLite/PostgreSQL abstraction and all persistence.
 - `vaultrequestrr/seerr.py` — Seerr API client (requests, media refs, users,
   notification settings, issues, quotas).
@@ -296,7 +306,7 @@ python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-- Local baseline: `345 passed, 1 skipped`.
+- Local baseline: `359 passed, 1 skipped`.
 - SQLite tests always run.
 - PostgreSQL integration test is skipped unless `TEST_POSTGRES_URL` is set:
 
@@ -367,10 +377,12 @@ Useful test areas:
 - Public request flow exposes search results and season choices in the channel;
   this is intentional but may be undesirable on shared servers.
 - `WEB_AUTH_DISABLED` is dangerous without an external auth layer.
-- qBittorrent progress is keyed by Seerr's `downloadId`, which is a torrent
-  info hash for qBittorrent downloads. If Seerr doesn't expose one (or the
-  torrent is already removed from qBittorrent), progress falls back to Seerr's
-  once-a-minute snapshot. Do not add fragile title/name matching as a fallback.
+- qBittorrent progress is keyed by Seerr's `downloadId`, the Radarr/Sonarr
+  queue's `downloadId`, or the hash from the On Grab webhook — all torrent info
+  hashes for qBittorrent downloads. If none is available (or the torrent is
+  already removed from qBittorrent), progress falls back to the arr queue or
+  Seerr's once-a-minute snapshot. Do not add fragile title/name matching as a
+  fallback.
 - Use `bot.seerr_public_url` / `_seerr_url(bot)` for anything user-facing;
   `bot.seerr_url` is the internal API endpoint and may not be reachable by users.
 - Keep `AGENTS.md` and `.env.example` in sync when adding config.

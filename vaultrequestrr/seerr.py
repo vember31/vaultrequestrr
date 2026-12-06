@@ -1069,6 +1069,16 @@ class SeerrClient:
         data = await self._get(f"settings/{kind}")
         return [_to_service_instance(kind, raw) for raw in (data or [])]
 
+    async def list_arr_settings(self, kind: str) -> list[dict[str, Any]]:
+        """Full Radarr/Sonarr settings, including credentials (admin API key).
+
+        Used by ``ArrManager`` to read live queue progress when the bot has no
+        Radarr/Sonarr connection of its own. Keep this out of user-facing
+        responses — the raw rows contain the arr API keys.
+        """
+        data = await self._get(f"settings/{kind}")
+        return [raw for raw in (data or []) if isinstance(raw, dict)]
+
 
 # -- module-level parsing helpers -----------------------------------------
 

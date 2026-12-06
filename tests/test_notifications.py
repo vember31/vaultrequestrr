@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import discord
 import pytest
 
+from vaultrequestrr.arr import ArrDownload
 from vaultrequestrr.notifications import NotificationService
 from vaultrequestrr.qbittorrent import QBittorrentError
 from vaultrequestrr.seerr import (
@@ -91,16 +92,22 @@ class FakeSeerr:
 
 
 class FakeArr:
-    """media_detail stub for the re-grab import watcher."""
+    """media_detail/download_progress stub for the re-grab + live-download paths."""
 
-    def __init__(self, *, queue=(), has_file=False):
+    def __init__(self, *, queue=(), has_file=False, download=None):
         self.queue = list(queue)
         self.has_file = has_file
+        self.download = download
         self.calls = []
+        self.download_calls = []
 
     async def media_detail(self, media_type, tmdb_id, *, season=None, episode=None):
         self.calls.append((media_type, tmdb_id, season, episode))
         return {"queue": self.queue, "has_file": self.has_file}
+
+    async def download_progress(self, media_type, tmdb_id, *, seasons=None):
+        self.download_calls.append((media_type, tmdb_id, tuple(seasons or ())))
+        return self.download
 
 
 class FakeQBittorrent:
@@ -479,6 +486,108 @@ async def test_qbittorrent_configured_refreshes_seerr_less_often(store):
 
 
 @pytest.mark.asyncio
+async def test_arr_queue_progress_starts_card_before_seerr(store):
+    await _track(store)
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        downloading=False,  # Seerr still hasn't noticed the grab
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    bot.arr = FakeArr(
+        download=ArrDownload(
+            download_ids=("abc123",),
+            percent=5,
+            downloading=True,
+            total_bytes=1000,
+            left_bytes=950,
+        )
+    )
+    channel = FakeCardChannel(99)
+    body = discord.Embed(title="The Matrix", color=discord.Color.gold())
+    body.add_field(name="Status", value="⏳ Pending", inline=False)
+    message = FakeCardMessage([body])
+    channel.messages[500] = message
+    bot.channels[99] = channel
+    await store.add_request_message(10, 99, 500)
+    svc = NotificationService(bot)
+
+    await svc._check_one(await store.get_tracked(10))
+
+    status = next(field for field in message.embeds[-1].fields if field.name == "Status")
+    assert "📥 Downloading" in status.value and "5%" in status.value
+    assert bot.arr.download_calls == [("movie", 603, ())]
+    assert (await store.get_tracked(10)).download_state == "downloading"
+
+
+@pytest.mark.asyncio
+async def test_arr_grab_webhook_seeds_qbittorrent_hash(store):
+    await _track(store, media_type="movie")
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="movie",
+        tmdb_id=603,
+        downloading=False,
+        download_ids=(),  # Seerr hasn't reported the grab yet
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    bot.qbittorrent = FakeQBittorrent(
+        [{"hash": "abc123", "progress": 0.2, "state": "downloading",
+          "size": 1000, "amount_left": 800, "eta": 60}]
+    )
+    svc = NotificationService(bot)
+
+    await svc.arr_event(
+        media_type="movie",
+        tmdb_id=603,
+        download_id="abc123",
+        event_type="Grab",
+    )
+
+    assert bot.qbittorrent.calls == [("abc123",)]
+    assert (await store.get_tracked(10)).download_state == "downloading"
+    assert svc._watching(10)
+
+
+@pytest.mark.asyncio
+async def test_arr_grab_webhook_respects_requested_seasons(store):
+    await _track(store, media_type="tv", seasons="1")
+    info = RequestInfo(
+        id=10,
+        request_status=REQUEST_APPROVED,
+        media_status=STATUS_PROCESSING,
+        media_type="tv",
+        tmdb_id=603,
+        downloading=False,
+    )
+    bot = FakeBot(store, FakeSeerr(info))
+    svc = NotificationService(bot)
+
+    await svc.arr_event(
+        media_type="tv",
+        tmdb_id=603,
+        seasons=[2],
+        download_id="abc123",
+        event_type="Grab",
+    )
+    assert bot.seerr.calls == 0  # different season: no request was checked
+
+    await svc.arr_event(
+        media_type="tv",
+        tmdb_id=603,
+        seasons=[1],
+        download_id="abc123",
+        event_type="Grab",
+    )
+    assert bot.seerr.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_poll_keeps_card_pending_until_download_starts(store):
     await _track(store)
     info = RequestInfo(
@@ -516,18 +625,38 @@ async def test_active_requests_use_pending_then_downloading_cadence(store):
     # Waiting for approval / not downloading yet: check Seerr every 30s.
     assert await svc._target_interval() == 30
 
-    # A PROCESSING media status alone must not tighten the cadence; only a real
-    # queue item recorded by _check_one does.
+    # A PROCESSING media status alone must not tighten the cadence; approved
+    # requests get a slower watch than an actual queue item.
     await store.mark_tracked(
         10, request_status=REQUEST_APPROVED, media_status=STATUS_PROCESSING
     )
     assert await svc._target_interval() == 30
     await store.mark_tracked(10, download_state="downloading")
-    assert await svc._target_interval() == 10
+    assert await svc._target_interval() == 2
 
     # Finalised: relax to the configured backstop.
     await store.mark_tracked(10, notified_declined=True)
     assert await svc._target_interval() == 600
+
+
+@pytest.mark.asyncio
+async def test_recently_approved_request_watches_at_two_seconds(store):
+    await _track(store)
+    bot = FakeBot(store, FakeSeerr())
+    bot.config.poll_interval_seconds = 600
+    svc = NotificationService(bot)
+
+    # Pending approval stays on the slow cadence even if a watch was armed.
+    await store.mark_tracked(10, request_status=REQUEST_PENDING)
+    svc.watch_download(10)
+    assert await svc._target_interval() == 30
+
+    await store.mark_tracked(10, request_status=REQUEST_APPROVED)
+    assert await svc._target_interval() == 2
+
+    # Once the download finishes, the watch is dropped and the cadence relaxes.
+    await store.mark_tracked(10, download_state="finished")
+    assert await svc._target_interval() == 30
 
 
 @pytest.mark.asyncio
@@ -546,7 +675,7 @@ async def test_check_one_detects_only_an_active_download(store):
     svc = NotificationService(bot)
 
     await svc._check_one(await store.get_tracked(10))
-    assert await svc._target_interval() == 30
+    assert await svc._target_interval() == 2  # approved -> 2s grab watch
     assert (await store.get_tracked(10)).download_state is None
 
     info = RequestInfo(
@@ -560,7 +689,7 @@ async def test_check_one_detects_only_an_active_download(store):
     )
     bot.seerr.info = info
     await svc._check_one(await store.get_tracked(10))
-    assert await svc._target_interval() == 10
+    assert await svc._target_interval() == 2
     assert (await store.get_tracked(10)).download_state == "downloading"
 
     # Queue item disappeared after downloading; Seerr hasn't flipped the media

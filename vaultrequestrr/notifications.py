@@ -18,7 +18,7 @@ import discord
 from discord.ext import tasks
 
 from . import brand_label
-from .arr import ArrError
+from .arr import ArrDownload, ArrError
 from .presentation import seasons_label, title_link
 from .qbittorrent import QBittorrentError, aggregate_progress
 from .request_cards import sync_request_status
@@ -46,24 +46,34 @@ class SubscriptionResult:
     already_available: bool = False
     declined: bool = False
 
-# Adaptive polling. Requests that are waiting for approval (or approved but
-# not downloading yet) only need a status check every 30s; once a download is
-# active we tighten to 10s so Discord reflects Seerr's progress promptly.
-# When nothing is in flight the poller relaxes to POLL_INTERVAL_SECONDS (600s
-# by default) unless no webhook is configured, in which case it stays at a
-# 120s discovery cadence so web-UI requests are still adopted.
+# Adaptive polling. Requests waiting for approval only need a status check
+# every 30s. Once a request is approved we watch it at the live cadence for a
+# short window so a fast grab can't start and finish between checks; after that
+# they fall back to APPROVED_POLL_SECONDS. Active downloads are checked every
+# 2s (qBittorrent/arr supply the live numbers). When nothing is in flight the
+# poller relaxes to POLL_INTERVAL_SECONDS (600s by default) unless no webhook is
+# configured, in which case it stays at a 120s discovery cadence so web-UI
+# requests are still adopted.
 PENDING_POLL_SECONDS = 30
-DOWNLOADING_POLL_SECONDS = 10
+APPROVED_POLL_SECONDS = 30
+STARTING_POLL_SECONDS = 2
+DOWNLOADING_POLL_SECONDS = 2
 ACTIVE_POLL_SECONDS = 120
-MIN_POLL_SECONDS = 10
+MIN_POLL_SECONDS = 2
 
-# With a qBittorrent progress source configured, the loop still ticks every 10s
-# while downloading, but Seerr only needs to supply request/media status (its
-# queue snapshot refreshes once a minute anyway). Fetch live progress from
-# qBittorrent on every tick and refresh the Seerr side at this cadence.
+# How long a newly submitted/approved request is checked every 2s to catch the
+# grab before a fast download completes. Re-armed whenever Seerr reports a
+# transition to approved (including via the webhook).
+DOWNLOAD_WATCH_SECONDS = 15 * 60
+
+# With a qBittorrent/Radarr/Sonarr progress source configured, the loop still
+# ticks every 2s while downloading, but Seerr only needs to supply
+# request/media status (its queue snapshot refreshes once a minute anyway).
+# Refresh it less often, with a tighter cadence while first watching for a grab.
 SEERR_REFRESH_SECONDS = 30
+SEERR_WATCH_REFRESH_SECONDS = 10
 
-# The main loop may tick every 10s while downloading, but these side tasks do
+# The main loop may tick every 2s while downloading, but these side tasks do
 # not need that frequency. Gate them independently so a tight request cadence
 # doesn't hammer Seerr's request list, issues or arr queue.
 EXTERNAL_SYNC_SECONDS = 120
@@ -135,6 +145,13 @@ class NotificationService:
         # check polls Seerr as before.
         self._last_info: dict[int, RequestInfo] = {}
         self._last_seerr_poll: dict[int, float] = {}
+        # Requests recently submitted/approved are watched at 2s until this
+        # monotonic deadline so a quick grab isn't missed between 30s checks.
+        self._download_watch: dict[int, float] = {}
+        # qBittorrent hashes supplied by Radarr/Sonarr's On Grab webhook. They
+        # let the first 2s check query the torrent before Seerr (or even the
+        # arr queue) has reported it.
+        self._download_seeds: dict[int, str] = {}
 
     def start(self) -> None:
         if not self._loop.is_running():
@@ -146,17 +163,97 @@ class NotificationService:
     async def _before_loop(self) -> None:
         await self.bot.wait_until_ready()
 
+    # -- fast download watch -----------------------------------------------
+
+    def watch_download(self, request_id: int) -> None:
+        """Watch a freshly submitted/approved request at the live cadence.
+
+        Seerr's queue snapshot refreshes once a minute, so a short download can
+        otherwise start and finish between two 30s pending checks. Arming the
+        watch wakes the poller immediately (2s) until a queue item is seen; the
+        transition to "downloading" keeps the tight cadence until it finishes.
+        """
+        request_id = int(request_id)
+        self._download_watch[request_id] = (
+            time.monotonic() + DOWNLOAD_WATCH_SECONDS
+        )
+        if self._loop.is_running():
+            self._loop.change_interval(seconds=STARTING_POLL_SECONDS)
+
+    def _watching(self, request_id: int) -> bool:
+        until = self._download_watch.get(request_id)
+        return until is not None and until > time.monotonic()
+
+    def _prune_watches(self, active: list[TrackedRequest]) -> None:
+        now = time.monotonic()
+        by_id = {tracked.request_id: tracked for tracked in active}
+        for request_id in list(self._download_watch):
+            tracked = by_id.get(request_id)
+            expired = self._download_watch[request_id] <= now
+            if tracked is None or expired:
+                self._download_watch.pop(request_id, None)
+                # Keep the webhook seed while a long download is still active;
+                # otherwise a grab that never materialised would keep querying
+                # qBittorrent with a stale hash forever.
+                if tracked is None or tracked.download_state != "downloading":
+                    self._download_seeds.pop(request_id, None)
+
+    async def arr_event(
+        self,
+        *,
+        media_type: str,
+        tmdb_id: int,
+        seasons: list[int] | None = None,
+        download_id: str | None = None,
+        event_type: str = "Grab",
+    ) -> None:
+        """Handle a Radarr/Sonarr webhook for one movie/series.
+
+        On Grab, arm the 2s watch and (when the payload has one) seed the
+        qBittorrent hash so the first check can read live progress. On Import,
+        just force a status check — Seerr/Plex may need a moment to catch up.
+        """
+        try:
+            pending = await self.bot.store.pending_tracked()
+        except Exception:  # noqa: BLE001 - a bad webhook must not break the poller
+            logger.exception("Failed to load pending requests for arr webhook")
+            return
+
+        grabbed = event_type.strip().lower() == "grab"
+        wanted_seasons = set(seasons or [])
+        matched: list[int] = []
+        for tracked in pending:
+            if tracked.media_type != media_type or tracked.tmdb_id != int(tmdb_id):
+                continue
+            if media_type == "tv" and wanted_seasons:
+                requested = set(_parse_tracked_seasons(tracked.seasons))
+                if requested and not requested.intersection(wanted_seasons):
+                    continue
+            if grabbed:
+                self.watch_download(tracked.request_id)
+                if download_id:
+                    self._download_seeds[tracked.request_id] = download_id
+            matched.append(tracked.request_id)
+
+        for request_id in matched:
+            try:
+                await self.check_request(request_id)
+            except Exception:  # noqa: BLE001 - one request can't stall the rest
+                logger.exception(
+                    "Error checking request %s from arr webhook", request_id
+                )
+
     # -- adaptive cadence --------------------------------------------------
 
     def _floor(self, seconds: int) -> int:
         return max(seconds, MIN_POLL_SECONDS)
 
     async def _target_interval(self) -> int:
-        """30s while waiting, 10s while downloading, then the idle backstop.
+        """2s while watching/downloading, 30s while waiting on Seerr.
 
-        Webhooks only fire when a request is approved/declined/available; they
-        don't carry download progress, so in-flight requests must keep polling
-        even when a webhook is configured.
+        Status webhooks only fire on transitions; they don't continuously carry
+        download progress, so in-flight requests must keep polling even when a
+        webhook is configured.
         """
         backstop = self._floor(self.bot.config.poll_interval_seconds)
         try:
@@ -164,10 +261,24 @@ class NotificationService:
         except Exception:  # noqa: BLE001 - never let cadence logic break the poll
             active = []
         if active:
+            self._prune_watches(active)
             if any(
                 tracked.download_state == "downloading" for tracked in active
             ):
                 return DOWNLOADING_POLL_SECONDS
+            if any(
+                self._watching(tracked.request_id)
+                and tracked.request_status != REQUEST_PENDING
+                and tracked.download_state != "finished"
+                for tracked in active
+            ):
+                return STARTING_POLL_SECONDS
+            if any(
+                tracked.request_status == REQUEST_APPROVED
+                and tracked.download_state != "finished"
+                for tracked in active
+            ):
+                return APPROVED_POLL_SECONDS
             return PENDING_POLL_SECONDS
         try:
             has_webhook = bool(await self.bot.effective_webhook_secret())
@@ -544,7 +655,7 @@ class NotificationService:
 
         # Discover web-UI requests first so a newly adopted one gets checked
         # (and possibly DMed) in this same cycle. The main loop may be running
-        # every 10s during a download, so this sweep is gated separately.
+        # every 2s during a download, so this sweep is gated separately.
         if now - self._last_external_sync >= EXTERNAL_SYNC_SECONDS:
             self._last_external_sync = now
             try:
@@ -588,12 +699,21 @@ class NotificationService:
         """Drop cached Seerr status for a request that is no longer pending."""
         self._last_info.pop(request_id, None)
         self._last_seerr_poll.pop(request_id, None)
+        self._download_watch.pop(request_id, None)
+        self._download_seeds.pop(request_id, None)
 
     def _prune_info_cache(self, pending: list[TrackedRequest]) -> None:
         active = {tracked.request_id for tracked in pending}
         for request_id in list(self._last_info):
             if request_id not in active:
                 self._forget_info(request_id)
+        for request_id in list(self._download_watch):
+            if request_id not in active:
+                self._download_watch.pop(request_id, None)
+                self._download_seeds.pop(request_id, None)
+        for request_id in list(self._download_seeds):
+            if request_id not in active:
+                self._download_seeds.pop(request_id, None)
 
     async def _refresh_info(
         self, tracked: TrackedRequest, *, force: bool
@@ -601,18 +721,24 @@ class NotificationService:
         """Return the Seerr snapshot, reusing it while qBittorrent is live.
 
         Seerr's queue snapshot only changes once a minute, so with a qBittorrent
-        client configured there is no point asking Seerr every 10 seconds. A
+        client configured there is no point asking Seerr every 2 seconds. A
         webhook-triggered check passes ``force=True`` to bypass the cache.
         """
         qbittorrent = getattr(self.bot, "qbittorrent", None)
         cached = self._last_info.get(tracked.request_id)
+        refresh_seconds = (
+            SEERR_WATCH_REFRESH_SECONDS
+            if self._watching(tracked.request_id)
+            and tracked.download_state != "downloading"
+            else SEERR_REFRESH_SECONDS
+        )
         if (
             qbittorrent is not None
             and not force
             and cached is not None
             and time.monotonic()
             - self._last_seerr_poll.get(tracked.request_id, float("-inf"))
-            < SEERR_REFRESH_SECONDS
+            < refresh_seconds
         ):
             return cached
 
@@ -672,13 +798,107 @@ class NotificationService:
             download_finished=progress.finished,
         )
 
+    async def _arr_progress(
+        self, tracked: TrackedRequest
+    ) -> ArrDownload | None:
+        """Read the arr queue directly while a request is starting/downloading.
+
+        Seerr's Download Sync snapshot only refreshes once a minute, so a quick
+        grab can be reported as already finished by the time the bot sees it.
+        The arr queue has the item the moment Radarr/Sonarr grabs, letting the
+        card switch to Downloading (and get the torrent hash for qBittorrent)
+        immediately. Returns ``None`` when no arr connection is available or
+        the title has no matching queue item.
+        """
+        arr = getattr(self.bot, "arr", None)
+        download_progress = getattr(arr, "download_progress", None)
+        if download_progress is None or tracked.tmdb_id is None:
+            return None
+        # Poll the queue for approved requests too (they fall back to the 30s
+        # cadence), so a grab that starts after the 15-minute watch window is
+        # still picked up directly instead of waiting for Seerr's snapshot.
+        if tracked.request_status == REQUEST_PENDING:
+            return None
+        try:
+            return await download_progress(
+                tracked.media_type,
+                tracked.tmdb_id,
+                seasons=_parse_tracked_seasons(tracked.seasons),
+            )
+        except (ArrError, SeerrError) as exc:
+            logger.debug(
+                "Could not read arr queue for request %s: %s",
+                tracked.request_id,
+                exc,
+            )
+            return None
+
+    @staticmethod
+    def _merge_arr_progress(info: RequestInfo, arr: ArrDownload) -> RequestInfo:
+        """Overlay live arr-queue numbers onto Seerr's slower snapshot."""
+        if arr.finished:
+            downloading = False
+            download_finished = True
+        elif arr.downloading:
+            downloading = True
+            download_finished = False
+        else:
+            # Queued at 0%: keep whatever Seerr already knew.
+            downloading = info.downloading
+            download_finished = info.download_finished
+        return replace(
+            info,
+            download_ids=arr.download_ids or info.download_ids,
+            download_percent=(
+                arr.percent if arr.percent is not None else info.download_percent
+            ),
+            download_eta=arr.eta or info.download_eta,
+            download_size=(
+                arr.total_bytes
+                if arr.total_bytes is not None
+                else info.download_size
+            ),
+            download_left=(
+                arr.left_bytes
+                if arr.left_bytes is not None
+                else info.download_left
+            ),
+            download_torrents=arr.torrent_count or info.download_torrents,
+            downloading=downloading,
+            download_finished=download_finished,
+        )
+
     async def _check_one(
         self, tracked: TrackedRequest, *, force: bool = False
     ) -> None:
         runtime = self.bot.runtime
+        previous_request_status = tracked.request_status
         info = await self._refresh_info(tracked, force=force)
         if info is None:
             return
+        # A Radarr/Sonarr Grab webhook can hand us the torrent hash before
+        # Seerr or the arr queue has it. Use it for the first qBittorrent check.
+        seed = self._download_seeds.get(tracked.request_id)
+        if seed is not None:
+            if (
+                self._watching(tracked.request_id)
+                or tracked.download_state == "downloading"
+            ):
+                if seed not in info.download_ids:
+                    info = replace(info, download_ids=(seed, *info.download_ids))
+            else:
+                self._download_seeds.pop(tracked.request_id, None)
+        # A transition to approved is the earliest reliable "a grab is coming"
+        # signal; arm the 2s watch before looking at the queue so the next
+        # check catches the release leaving the arr.
+        if (
+            info.request_status == REQUEST_APPROVED
+            and previous_request_status != REQUEST_APPROVED
+        ):
+            self.watch_download(tracked.request_id)
+        arr_progress = await self._arr_progress(tracked)
+        if arr_progress is not None:
+            info = self._merge_arr_progress(info, arr_progress)
         info = await self._apply_live_progress(info)
 
         # Declined takes priority over availability.
@@ -739,6 +959,11 @@ class NotificationService:
         state_changed = download_state != previous_state
         downloading = download_state == "downloading"
         download_finished = download_state == "finished"
+        if download_finished:
+            # Nothing left to watch; don't keep the poller at 2s while the
+            # card waits for Seerr/Plex to report availability.
+            self._download_watch.pop(tracked.request_id, None)
+            self._download_seeds.pop(tracked.request_id, None)
         if status_changed or state_changed:
             await self.bot.store.mark_tracked(
                 tracked.request_id,

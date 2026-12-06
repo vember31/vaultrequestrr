@@ -3,7 +3,13 @@ import json
 import httpx
 import pytest
 
-from vaultrequestrr.arr import ArrClient, ArrError, research_media
+from vaultrequestrr.arr import (
+    ArrClient,
+    ArrError,
+    aggregate_arr_download,
+    filter_arr_queue_seasons,
+    research_media,
+)
 from vaultrequestrr.store import ArrInstance
 
 
@@ -316,6 +322,75 @@ async def test_resolve_errors_without_instances():
 
 
 @pytest.mark.asyncio
+async def test_download_progress_reads_the_arr_queue():
+    from vaultrequestrr.arr import ArrManager
+
+    hd = make_instance("radarr")
+    bot = make_bot([hd], service_id=0, external=110, seerr_instances=[])
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path, dict(request.url.params)))
+        if request.url.path == "/api/v3/queue/details":
+            return httpx.Response(200, json=[
+                {"downloadId": "HASH", "size": 1000, "sizeleft": 250,
+                 "status": "downloading", "trackedDownloadState": "downloading"},
+            ])
+        return httpx.Response(200, json={})
+
+    bot.arr = ArrManager(bot, transport=httpx.MockTransport(handler))
+    download = await bot.arr.download_progress("movie", 603)
+
+    assert download is not None
+    assert download.download_ids == ("HASH",)
+    assert download.percent == 75
+    assert download.downloading is True
+    assert calls == [
+        ("GET", "/api/v3/queue/details", {"movieId": "110"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_download_progress_falls_back_to_seerr_arr_settings():
+    from vaultrequestrr.arr import ArrManager
+
+    bot = make_bot([], service_id=7, external=110, seerr_instances=[])
+
+    async def list_arr_settings(kind):
+        assert kind == "radarr"
+        return [
+            {
+                "id": 7,
+                "name": "Seerr Radarr",
+                "hostname": "radarr",
+                "port": 7878,
+                "useSsl": False,
+                "baseUrl": "",
+                "apiKey": "seerr-key",
+                "is4k": False,
+                "isDefault": True,
+            }
+        ]
+
+    bot.seerr.list_arr_settings = list_arr_settings
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["host"] = request.url.host
+        seen["key"] = request.headers.get("X-Api-Key")
+        return httpx.Response(200, json=[
+            {"downloadId": "HASH", "size": 1000, "sizeleft": 500,
+             "status": "downloading", "trackedDownloadState": "downloading"},
+        ])
+
+    bot.arr = ArrManager(bot, transport=httpx.MockTransport(handler))
+    download = await bot.arr.download_progress("movie", 603)
+
+    assert download is not None and download.percent == 50
+    assert seen == {"host": "radarr", "key": "seerr-key"}
+
+
+@pytest.mark.asyncio
 async def test_media_detail_movie():
     from types import SimpleNamespace
     from vaultrequestrr.arr import ArrManager
@@ -434,3 +509,78 @@ async def test_releases_tv_requires_episode():
     bot.arr = ArrManager(bot, transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
     with pytest.raises(ArrError):
         await bot.arr.releases("tv", 95396)
+
+
+def test_aggregate_arr_download_dedupes_season_pack():
+    items = [
+        {
+            "downloadId": "HASH",
+            "size": 1000,
+            "sizeleft": 400,
+            "status": "downloading",
+            "trackedDownloadState": "downloading",
+            "estimatedCompletionTime": "2030-01-02T12:30:00Z",
+        },
+        # Sonarr lists the same season pack once per episode.
+        {
+            "downloadId": "HASH",
+            "size": 1000,
+            "sizeleft": 400,
+            "status": "downloading",
+            "trackedDownloadState": "downloading",
+        },
+    ]
+
+    download = aggregate_arr_download(items)
+
+    assert download is not None
+    assert download.download_ids == ("HASH",)
+    assert download.torrent_count == 1
+    assert download.percent == 60
+    assert download.total_bytes == 1000
+    assert download.left_bytes == 400
+    assert download.downloading is True
+    assert download.finished is False
+    assert download.eta is not None
+
+
+def test_aggregate_arr_download_import_pending_is_finished():
+    download = aggregate_arr_download(
+        [{"downloadId": "HASH", "size": 1000, "sizeleft": 0,
+          "status": "completed", "trackedDownloadState": "importPending"}]
+    )
+
+    assert download is not None
+    assert download.percent == 100
+    assert download.downloading is False
+    assert download.finished is True
+
+
+def test_aggregate_arr_download_queued_versus_downloading():
+    download = aggregate_arr_download(
+        [{"downloadId": "HASH", "size": 1000, "sizeleft": 1000,
+          "status": "queued", "trackedDownloadState": "downloading"}]
+    )
+
+    # "downloading" with no bytes moved is still the start of the transfer;
+    # but a plain queued state is not.
+    assert download is not None and download.downloading is True
+
+    download = aggregate_arr_download(
+        [{"downloadId": "HASH", "size": 1000, "sizeleft": 1000,
+          "status": "queued", "trackedDownloadState": "queued"}]
+    )
+    assert download is not None and download.downloading is False
+
+
+def test_filter_arr_queue_seasons_keeps_matching_and_unknown_items():
+    items = [
+        {"downloadId": "S1", "seasonNumber": 1},
+        {"downloadId": "S2", "episodes": [{"seasonNumber": 2}]},
+        {"downloadId": "UNKNOWN"},
+        {"downloadId": "S3", "seasonNumber": 3},
+    ]
+
+    kept = filter_arr_queue_seasons(items, [2])
+
+    assert [item["downloadId"] for item in kept] == ["S2", "UNKNOWN"]

@@ -92,12 +92,20 @@ class FakeNotifications:
     def __init__(self):
         self.requests = []
         self.issues = []
+        self.arr_events = []
+        self.watched = []
 
     async def check_request(self, request_id):
         self.requests.append(request_id)
 
     async def check_issue(self, issue_id):
         self.issues.append(issue_id)
+
+    async def arr_event(self, **kwargs):
+        self.arr_events.append(kwargs)
+
+    def watch_download(self, request_id):
+        self.watched.append(request_id)
 
 
 class FakeBot:
@@ -1263,6 +1271,82 @@ async def test_webhook_blank_keeps_existing_secret(client):
     assert await store.get_setting("webhook_secret") == "keep-me"
 
 
+# -- inbound Radarr/Sonarr webhook ----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_arr_webhook_rejects_bad_token(client):
+    cli, _store, dash = client
+    resp = await cli.post(
+        "/webhook/arr?token=wrong",
+        json={"eventType": "Grab", "movie": {"tmdbId": 603}, "downloadId": "abc"},
+    )
+    assert resp.status == 401
+    assert dash.bot.notifications.arr_events == []
+
+
+@pytest.mark.asyncio
+async def test_arr_webhook_grab_passes_hash_and_tmdb_id(client):
+    cli, _store, dash = client
+    resp = await cli.post(
+        "/webhook/arr?token=hook-secret",
+        json={
+            "eventType": "Grab",
+            "movie": {"tmdbId": 603},
+            "downloadId": "ABC123",
+        },
+    )
+    assert resp.status == 200
+    assert dash.bot.notifications.arr_events == [
+        {
+            "media_type": "movie",
+            "tmdb_id": 603,
+            "seasons": [],
+            "download_id": "ABC123",
+            "event_type": "Grab",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_arr_webhook_sonarr_grab_reports_seasons(client):
+    cli, _store, dash = client
+    resp = await cli.post(
+        "/webhook/arr?token=hook-secret",
+        json={
+            "eventType": "Grab",
+            "series": {"tmdbId": 1396},
+            "episodes": [
+                {"seasonNumber": 2},
+                {"seasonNumber": 2},
+                {"seasonNumber": 3},
+            ],
+            "downloadId": "DEF456",
+        },
+    )
+    assert resp.status == 200
+    assert dash.bot.notifications.arr_events == [
+        {
+            "media_type": "tv",
+            "tmdb_id": 1396,
+            "seasons": [2, 3],
+            "download_id": "DEF456",
+            "event_type": "Grab",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_arr_webhook_test_event_is_noop(client):
+    cli, _store, dash = client
+    resp = await cli.post(
+        "/webhook/arr?token=hook-secret",
+        json={"eventType": "Test", "series": {"tmdbId": 1}},
+    )
+    assert resp.status == 200
+    assert dash.bot.notifications.arr_events == []
+
+
 @pytest.mark.asyncio
 async def test_settings_page_shows_webhook_card(client):
     cli, store, _dash = client
@@ -1271,7 +1355,7 @@ async def test_settings_page_shows_webhook_card(client):
 
     page = await cli.get("/settings")
     body = await page.text()
-    assert "Seerr webhook" in body
+    assert "Seerr &amp; Radarr/Sonarr webhooks" in body
     assert "/webhook/seerr?token=shown-secret" in body  # ready-to-paste URL
 
 

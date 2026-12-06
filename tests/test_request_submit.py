@@ -76,9 +76,13 @@ class FakeStore:
 class FakeNotifications:
     def __init__(self):
         self.pending = []
+        self.watched = []
 
     async def notify_pending_approval(self, request_id, **kw):
         self.pending.append((request_id, kw))
+
+    def watch_download(self, request_id):
+        self.watched.append(request_id)
 
 
 class FakeChannel:

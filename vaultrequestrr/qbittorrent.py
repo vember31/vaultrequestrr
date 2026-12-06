@@ -1,10 +1,10 @@
 """Minimal qBittorrent Web API v2 client for live download progress.
 
 Seerr only refreshes its Radarr/Sonarr queue snapshot once a minute, so polling
-Seerr every 10 seconds cannot produce fresher percentages. When qBittorrent is
-configured, Seerr is still used to learn *which* torrent (``downloadId``)
-belongs to a request, then the poller reads progress/ETA straight from
-qBittorrent on every tick.
+Seerr every 2 seconds cannot produce fresher percentages. When qBittorrent is
+configured, Seerr (or the Radarr/Sonarr queue/webhook) is still used to learn
+*which* torrent (``downloadId``) belongs to a request, then the poller reads
+progress/ETA straight from qBittorrent on every tick.
 """
 from __future__ import annotations
 

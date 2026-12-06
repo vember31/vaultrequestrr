@@ -100,6 +100,13 @@ async def act_on(
         )
     except Exception:  # noqa: BLE001 - never fail the action on a bookkeeping error
         logger.debug("Could not update tracked request %s", request_id, exc_info=True)
+    if approve:
+        notifications = getattr(bot, "notifications", None)
+        watch_download = getattr(notifications, "watch_download", None)
+        if watch_download is not None:
+            # Approval kicks off the grab; watch it at 2s so a fast download
+            # doesn't jump straight from Pending to "pending import".
+            watch_download(request_id)
 
     emoji = "✅" if approve else "❌"
     note = f"{emoji} {'Approved' if approve else 'Declined'} by {interaction.user.mention}"

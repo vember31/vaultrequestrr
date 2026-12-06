@@ -395,6 +395,13 @@ class RequestCog(commands.Cog):
                 title=result.title,
                 seasons=_seasons_to_str(seasons),
             )
+            # Start the 2s watch now: a request that auto-approves can hit the
+            # download client before the next 30s poll would notice.
+            watch_download = getattr(
+                getattr(self.bot, "notifications", None), "watch_download", None
+            )
+            if watch_download is not None:
+                watch_download(int(request_id))
 
         # Requests for users without auto-approve come back pending — ping the admins.
         pending = (created or {}).get("status") == REQUEST_PENDING

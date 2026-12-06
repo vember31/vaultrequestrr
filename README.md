@@ -34,7 +34,7 @@ setup guides, the full configuration reference, feature deep-dives, and troubles
 - **Live qBittorrent download progress.** Optionally set `QBITTORRENT_URL`,
   `QBITTORRENT_USERNAME` and `QBITTORRENT_PASSWORD` (or use Dashboard →
   Settings → Services) to read percentage/ETA directly from qBittorrent every
-  10 seconds instead of waiting for Seerr's once-a-minute queue snapshot.
+  2 seconds instead of waiting for Seerr's once-a-minute queue snapshot.
   Seerr still supplies approval and availability status.
 - **Env vars for previously dashboard-only settings.** Plex, issue notification,
   Radarr/Sonarr, time zone, “All seasons”, and the new public-request settings
@@ -87,9 +87,12 @@ user.
   Pending → Downloading (with percentage and a Discord-local ETA) → Download
   complete, pending import to Plex → Now available. Downloading starts only
   once an actual queue item is moving, not as soon as the title is monitored.
-  The poller adapts to 30s while waiting and 10s while downloading.
+  Newly approved requests are watched every 2s and active downloads update
+  every 2s; configure the optional Radarr/Sonarr webhooks (shown on the
+  Settings page) to catch the grab instantly even when a download finishes
+  quickly.
 - **Live qBittorrent progress (optional)** — with `QBITTORRENT_URL` configured,
-  the Downloading status is read straight from qBittorrent every 10s instead of
+  the Downloading status is read straight from qBittorrent every 2s instead of
   Seerr's once-a-minute snapshot. Cards show a soft 20-cell progress bar,
   percentage, downloaded/total size, transfer speed and a relative ETA, while
   Seerr remains the source of approval and availability status. Configure it from the dashboard or env.
@@ -181,7 +184,7 @@ the dashboard.
 cp .env.example .env
 # edit .env: DISCORD_TOKEN, SEERR_URL, SEERR_API_KEY
 # optional: SEERR_PUBLIC_URL=https://requests.example.com for user-facing links
-# optional: QBITTORRENT_URL/USERNAME/PASSWORD for live 10s download progress
+# optional: QBITTORRENT_URL/USERNAME/PASSWORD for live 2s download progress
 # set DISCORD_GUILD_ID for instant slash-command registration
 docker compose up -d --build
 ```

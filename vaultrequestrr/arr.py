@@ -1,8 +1,8 @@
 """Minimal Radarr/Sonarr (v3) client for replacing a bad release.
 
-VaultRequestrr never stores arr credentials itself — it reads the Radarr/Sonarr
-connection details out of Seerr's own settings at call time (see
-``SeerrClient.get_arr_config``).
+VaultRequestrr normally uses its own stored Radarr/Sonarr connections. When
+none are configured, live download-queue checks read the connection details
+out of Seerr's own settings at call time (see ``SeerrClient.list_arr_settings``).
 
 Re-searching a reported file (``research_media``) runs an *interactive* indexer
 search so the result is known synchronously, which lets the caller act only
@@ -24,7 +24,9 @@ when a release is actually grabbed:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -45,6 +47,40 @@ class ResearchResult:
     grabbed: bool
     message: str
     release: str | None = None  # title of the grabbed release, when grabbed
+
+
+@dataclass(frozen=True)
+class ArrDownload:
+    """A request's live download as seen directly in the arr queue.
+
+    Seerr only refreshes its ``downloadStatus`` snapshot once a minute. The arr
+    queue updates as soon as Radarr/Sonarr hands a release to the download
+    client, so polling it lets a card switch to "Downloading" before Seerr has
+    caught up (and before a fast download is already finished).
+    """
+
+    download_ids: tuple[str, ...] = ()
+    percent: int | None = None
+    eta: datetime | None = None
+    downloading: bool = False
+    finished: bool = False
+    total_bytes: int | None = None
+    left_bytes: int | None = None
+    torrent_count: int = 0
+
+
+@dataclass(frozen=True)
+class _ArrServer:
+    """Connection details for one arr instance (our own or Seerr's)."""
+
+    base_url: str
+    api_key: str = field(repr=False)
+    label: str | None = None
+    seerr_id: int | None = None
+    is_4k: bool = False
+    is_default: bool = False
+
+
 
 
 class ArrClient:
@@ -388,12 +424,204 @@ def _queue_items(
     return out
 
 
+_ARR_FINISHED_STATES = {
+    "imported",
+    "importing",
+    "importpending",
+    "importblocked",
+}
+_ARR_DOWNLOADING_STATES = {"downloading"}
+_ARR_FINISHED_STATUSES = {"completed"}
+
+
+def _parse_arr_datetime(value: object) -> datetime | None:
+    """Parse Radarr/Sonarr's ISO ``estimatedCompletionTime`` field."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _queue_seasons(item: dict[str, Any]) -> set[int]:
+    """Season numbers a Sonarr queue item covers (season packs list episodes)."""
+    seasons: set[int] = set()
+    season = item.get("seasonNumber")
+    if isinstance(season, int):
+        seasons.add(season)
+    for season_number in item.get("seasonNumbers") or []:
+        if isinstance(season_number, int):
+            seasons.add(season_number)
+    for episode in item.get("episodes") or []:
+        if not isinstance(episode, dict):
+            continue
+        number = episode.get("seasonNumber")
+        if isinstance(number, int):
+            seasons.add(number)
+    return seasons
+
+
+def filter_arr_queue_seasons(
+    items: list[dict[str, Any]], seasons: list[int] | None
+) -> list[dict[str, Any]]:
+    """Keep only queue items that overlap the requested TV seasons.
+
+    Sonarr returns a season pack once per episode and may also have unrelated
+    downloads for the same series. Items with no season metadata are kept so a
+    format we can't filter never hides a real download.
+    """
+    wanted = set(seasons or [])
+    if not wanted:
+        return items
+    kept = []
+    for item in items:
+        numbers = _queue_seasons(item)
+        if not numbers or numbers.intersection(wanted):
+            kept.append(item)
+    return kept
+
+
+def aggregate_arr_download(
+    items: list[dict[str, Any]],
+) -> "ArrDownload | None":
+    """Combine arr queue items for one request into live download progress.
+
+    A Sonarr season pack appears once per episode with the same ``downloadId``,
+    so rows are de-duplicated before summing. Returns ``None`` when the queue
+    has no item for the request.
+    """
+    unique: dict[object, dict[str, Any]] = {}
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        key = item.get("downloadId") or item.get("id") or index
+        existing = unique.get(key)
+        if existing is None:
+            unique[key] = dict(item)
+            continue
+        # Sonarr emits one row per episode for a season pack; merge the first
+        # occurrence's fields rather than letting a sparse duplicate erase them.
+        for field, value in item.items():
+            existing.setdefault(field, value)
+    if not unique:
+        return None
+
+    total_size = 0
+    total_left = 0
+    sizes_ok = True
+    percents: list[float] = []
+    etas: list[datetime] = []
+    download_ids: list[str] = []
+    any_finished = False
+    all_finished = True
+    downloading = False
+
+    for item in unique.values():
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        raw_left = item.get("sizeleft", item.get("sizeLeft"))
+        try:
+            left = None if raw_left is None else int(raw_left or 0)
+        except (TypeError, ValueError):
+            left = None
+
+        if size > 0 and left is not None:
+            total_size += size
+            total_left += max(0, min(size, left))
+            percents.append(max(0.0, min(1.0, (size - left) / size)))
+        else:
+            sizes_ok = False
+
+        download_id = item.get("downloadId")
+        if download_id:
+            text = str(download_id).strip()
+            if text and text not in download_ids:
+                download_ids.append(text)
+
+        state = str(item.get("trackedDownloadState") or "").strip().lower()
+        status = str(item.get("status") or "").strip().lower()
+        finished = (
+            state in _ARR_FINISHED_STATES
+            or status in _ARR_FINISHED_STATUSES
+            or (size > 0 and left == 0)
+        )
+        if finished:
+            any_finished = True
+        else:
+            all_finished = False
+        if not finished and (
+            state in _ARR_DOWNLOADING_STATES
+            or status in _ARR_DOWNLOADING_STATES
+            or (size > 0 and left is not None and left < size)
+        ):
+            downloading = True
+
+        eta = _parse_arr_datetime(item.get("estimatedCompletionTime"))
+        if eta is not None and not finished:
+            etas.append(eta)
+
+    if all_finished:
+        percent: int | None = 100
+    elif sizes_ok and total_size > 0:
+        percent = max(
+            0, min(100, round((total_size - total_left) / total_size * 100))
+        )
+    elif percents:
+        percent = max(0, min(100, round(sum(percents) / len(percents) * 100)))
+    else:
+        percent = None
+
+    total_bytes = total_size if sizes_ok and total_size > 0 else None
+    left_bytes = total_left if total_bytes is not None else None
+
+    return ArrDownload(
+        download_ids=tuple(download_ids),
+        percent=percent,
+        eta=max(etas) if etas else None,
+        # Match Seerr's behaviour: a queued/stalled item stays "Pending" until
+        # the client reports active downloading (or bytes have moved).
+        downloading=downloading and not all_finished,
+        finished=all_finished and any_finished,
+        total_bytes=total_bytes,
+        left_bytes=left_bytes,
+        torrent_count=len(unique),
+    )
+
+
+def _arr_base_url(raw: dict[str, Any], *, kind: str = "radarr") -> str | None:
+    """Build an arr base URL from one of Seerr's Radarr/Sonarr settings rows."""
+    hostname = str(raw.get("hostname") or "").strip()
+    if not hostname:
+        return None
+    scheme = "https" if raw.get("useSsl") else "http"
+    default_port = 8989 if kind == "sonarr" else 7878
+    try:
+        port = int(
+            raw.get("port") or (443 if raw.get("useSsl") else default_port)
+        )
+    except (TypeError, ValueError):
+        port = 443 if raw.get("useSsl") else default_port
+    base_url = f"{scheme}://{hostname}:{port}"
+    path = str(raw.get("baseUrl") or "").strip().strip("/")
+    if path:
+        base_url += f"/{path}"
+    return base_url
+
+
 class ArrManager:
-    """Resolves media to a VaultRequestrr-owned arr instance and acts on it.
+    """Resolves media to an arr instance and acts on it.
 
     Seerr remains the *id resolver* (it knows which serviceId holds a title and
-    the item's internal movieId/seriesId), but every operation runs against our
-    own stored credentials — see ``store.list_arr_instances``.
+    the item's internal movieId/seriesId), but re-grab operations run against
+    our own stored credentials — see ``store.list_arr_instances``. Live queue
+    polling falls back to Seerr's configured arr servers when we have none.
     """
 
     def __init__(  # type: ignore[no-untyped-def] - bot is VaultRequestrr
@@ -401,9 +629,166 @@ class ArrManager:
     ) -> None:
         self.bot = bot
         self._transport = transport
+        # (media_type, tmdb_id) -> (expiry, server, external_id). Seerr is only
+        # asked for the arr id on a miss; the queue itself is polled live.
+        self._download_targets: dict[
+            tuple[str, int], tuple[float, _ArrServer | None, int | None]
+        ] = {}
 
-    def _client(self, instance: "ArrInstance") -> ArrClient:
-        return ArrClient.from_instance(instance, transport=self._transport)
+    def _client(self, instance) -> ArrClient:  # type: ignore[no-untyped-def]
+        return ArrClient(
+            instance.base_url, instance.api_key, transport=self._transport
+        )
+
+    async def _download_target(
+        self, media_type: str, tmdb_id: int
+    ) -> tuple[_ArrServer | None, int | None]:
+        """Resolve (arr connection, movieId/seriesId) for live queue polling.
+
+        Uses VaultRequestrr's own connections when configured and falls back to
+        the Radarr/Sonarr servers configured in Seerr (same machines Seerr
+        itself polls). Negative lookups are cached briefly so a title that isn't
+        in an arr yet doesn't add a Seerr call to every 2s poll.
+        """
+        key = (media_type, int(tmdb_id))
+        now = time.monotonic()
+        cached = self._download_targets.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1], cached[2]
+
+        kind = "sonarr" if media_type == "tv" else "radarr"
+        own = await self.bot.store.list_arr_instances(kind)
+        raw: list[dict[str, Any]] = []
+        if not own:
+            try:
+                raw = await self.bot.seerr.list_arr_settings(kind)
+            except Exception:  # noqa: BLE001 - older Seerr may not expose these
+                raw = []
+            if not raw:
+                # No arr connection anywhere: skip the Seerr id lookup too.
+                self._download_targets[key] = (now + 30, None, None)
+                return None, None
+
+        try:
+            service_id, external_id = await self.bot.seerr.get_media_service(
+                media_type, tmdb_id
+            )
+        except Exception:  # noqa: BLE001 - live progress is best-effort
+            self._download_targets[key] = (now + 5, None, None)
+            return None, None
+
+        server: _ArrServer | None = None
+        if own:
+            if external_id is None and media_type != "tv":
+                candidate = self._pick(own, None)
+                client = self._client(candidate)
+                try:
+                    movie = await client.movie_by_tmdb(tmdb_id)
+                except ArrError:
+                    movie = None
+                finally:
+                    await client.aclose()
+                external_id = (movie or {}).get("id")
+            if external_id is not None:
+                seerr_match = None
+                try:
+                    for inst in await self.bot.seerr.list_service_instances(kind):
+                        if inst.id == service_id:
+                            seerr_match = inst
+                            break
+                except Exception:  # noqa: BLE001 - host matching is best-effort
+                    pass
+                instance = self._pick(own, seerr_match)
+                server = _ArrServer(
+                    instance.base_url,
+                    instance.api_key,
+                    instance.label,
+                    is_4k=instance.is_4k,
+                    is_default=instance.is_default,
+                )
+        else:
+            candidates = []
+            for item in raw:
+                if not isinstance(item, dict) or not item.get("apiKey"):
+                    continue
+                base_url = _arr_base_url(item, kind=kind)
+                if base_url is None:
+                    continue
+                candidates.append(
+                    _ArrServer(
+                        base_url,
+                        str(item["apiKey"]),
+                        str(item.get("name") or kind.title()),
+                        seerr_id=item.get("id"),
+                        is_4k=bool(item.get("is4k")),
+                        is_default=bool(item.get("isDefault")),
+                    )
+                )
+            if candidates:
+                server = next(
+                    (
+                        candidate
+                        for candidate in candidates
+                        if service_id is not None
+                        and candidate.seerr_id == service_id
+                    ),
+                    None,
+                )
+                server = server or next(
+                    (candidate for candidate in candidates if candidate.is_default),
+                    candidates[0],
+                )
+                if external_id is None and media_type != "tv":
+                    client = self._client(server)
+                    try:
+                        movie = await client.movie_by_tmdb(tmdb_id)
+                    except ArrError:
+                        movie = None
+                    finally:
+                        await client.aclose()
+                    external_id = (movie or {}).get("id")
+
+        if server is None or external_id is None:
+            self._download_targets[key] = (now + 5, None, None)
+            return None, None
+        self._download_targets[key] = (now + 600, server, int(external_id))
+        return server, int(external_id)
+
+    async def download_progress(
+        self,
+        media_type: str,
+        tmdb_id: int | None,
+        *,
+        seasons: list[int] | None = None,
+    ) -> "ArrDownload | None":
+        """Read a request's live download straight from the arr queue.
+
+        This bypasses Seerr's once-a-minute Download Sync snapshot, which is too
+        slow to show a card changing to "Downloading" for a fast grab. Returns
+        ``None`` when no matching queue item exists or the arr can't be reached.
+        """
+        if tmdb_id is None:
+            return None
+        server, external_id = await self._download_target(media_type, int(tmdb_id))
+        if server is None or external_id is None:
+            return None
+
+        client = self._client(server)
+        try:
+            if media_type == "tv":
+                items = await client.queue_details(series_id=external_id)
+            else:
+                items = await client.queue_details(movie_id=external_id)
+        except ArrError:
+            return None
+        finally:
+            await client.aclose()
+
+        if not isinstance(items, list):
+            return None
+        if media_type == "tv":
+            items = filter_arr_queue_seasons(items, seasons)
+        return aggregate_arr_download(items)
 
     async def resolve(self, media_type: str, tmdb_id: int) -> tuple["ArrInstance", int]:
         """Return (our instance, external_id) for a title, or raise ArrError."""

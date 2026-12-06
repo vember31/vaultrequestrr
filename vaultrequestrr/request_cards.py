@@ -28,7 +28,7 @@ def _status_cache(  # type: ignore[no-untyped-def]
 ) -> dict[tuple[int, int], tuple[str, int]]:
     """Per-bot cache of the last status rendered on each card.
 
-    The download poller can run every ten seconds, but Seerr only refreshes its
+    The download poller can run every two seconds, but Seerr only refreshes its
     queue snapshot once a minute. Remembering the rendered text avoids fetching
     and editing Discord messages whose content hasn't changed.
     """
