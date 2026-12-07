@@ -23,6 +23,7 @@ STATUS_PENDING = 2
 STATUS_PROCESSING = 3
 STATUS_PARTIALLY_AVAILABLE = 4
 STATUS_AVAILABLE = 5
+STATUS_DELETED = 7
 
 # Seerr request status codes (request.status).
 REQUEST_PENDING = 1
@@ -462,6 +463,13 @@ class SeerrClient:
         data = await self._get(f"tv/{tmdb_id}")
         media_info = data.get("mediaInfo") or {}
 
+        # Seerr's availability sync marks a show DELETED when Sonarr no longer
+        # has it, but it only clears seasons that were AVAILABLE or PARTIALLY
+        # AVAILABLE. A season that was merely monitored (PROCESSING) can be
+        # left behind, making it look like Sonarr is still watching the show.
+        # Once the media is deleted, don't trust its per-season statuses.
+        media_deleted = media_info.get("status") == STATUS_DELETED
+
         # Per-season availability comes from mediaInfo.seasons[].status; requested
         # seasons come from pending/approved entries in mediaInfo.requests[].
         season_status = {
@@ -497,7 +505,7 @@ class SeerrClient:
             status = season_status.get(number)
             available = status == STATUS_AVAILABLE
             requested = number in requested_numbers
-            processing = status in (
+            processing = not media_deleted and status in (
                 STATUS_PENDING,
                 STATUS_PROCESSING,
                 STATUS_PARTIALLY_AVAILABLE,

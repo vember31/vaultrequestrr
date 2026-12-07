@@ -486,6 +486,38 @@ async def test_tv_details_marks_available_and_requested_seasons():
     assert by_num[4].processing and not by_num[4].requested
 
 
+@pytest.mark.asyncio
+async def test_tv_details_ignores_stale_processing_when_media_deleted():
+    payload = {
+        "name": "Removed Show",
+        "seasons": [
+            {"seasonNumber": 4, "name": "Season 4"},
+        ],
+        "mediaInfo": {
+            "status": 7,  # DELETED: no longer linked to Sonarr
+            "externalServiceId": None,
+            "seasons": [
+                {"seasonNumber": 4, "status": 3},  # stale PROCESSING
+            ],
+            "requests": [],
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    client = make_client(handler)
+    try:
+        details = await client.get_tv_details(123)
+    finally:
+        await client.aclose()
+
+    season = {s.season_number: s for s in details.seasons}[4]
+    assert not season.processing
+    assert not season.requested
+    assert not season.available
+
+
 # -- get_media_requests ----------------------------------------------------
 
 
